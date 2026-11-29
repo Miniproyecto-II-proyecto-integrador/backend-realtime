@@ -5,6 +5,7 @@ const REINTENTO_MAXIMO_MS = 5_000;
 
 export interface SalaVigilada {
   cerrada: boolean;
+  nombre?: string;
   pendientes: number;
   version: number;
   esperaMs: number;
@@ -19,6 +20,7 @@ export class VigilanciaSalas {
     private readonly observar: ObservarSala,
     private readonly tieneUsuarios: (roomId: string) => boolean,
     private readonly alCerrar: (roomId: string) => void,
+    private readonly alCambiarNombre: (roomId: string, nombre: string) => void,
   ) {}
 
   obtener(roomId: string): SalaVigilada | undefined {
@@ -88,10 +90,18 @@ export class VigilanciaSalas {
     };
 
     try {
-      const cancelar = this.observar(roomId, (activa) => {
+      const cancelar = this.observar(roomId, (estado) => {
         if (!vigente()) return;
         sala.esperaMs = REINTENTO_INICIAL_MS;
-        if (!activa) this.cerrar(roomId, sala);
+        if (!estado.activa) {
+          this.cerrar(roomId, sala);
+          return;
+        }
+
+        if (estado.nombre === undefined || estado.nombre === sala.nombre) return;
+        const anterior = sala.nombre;
+        sala.nombre = estado.nombre;
+        if (anterior !== undefined) this.alCambiarNombre(roomId, estado.nombre);
       }, alFallar);
       if (vigente()) sala.cancelar = cancelar;
       else cancelar();

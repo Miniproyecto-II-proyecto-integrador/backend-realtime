@@ -64,6 +64,7 @@ io(url, { auth: { token: firebaseIdToken } });
 | `connect` | Socket.IO → cliente | Confirma la conexión tras verificar el token del handshake. | `connect_error.message`: `AUTH_REQUIRED`, `INVALID_TOKEN` o `AUTH_UNAVAILABLE`. |
 | `room:join` | cliente → servidor | `{ roomId }`. Los ingresos simultáneos para el mismo socket y sala comparten un resultado mientras el intento está vigente. | `room:error`: `INVALID_ROOM_ID`, `INVALID_TOKEN`, `AUTH_REQUIRED`, `AUTH_UNAVAILABLE`, `ROOM_NOT_FOUND`, `ROOM_LOOKUP_FAILED`, `ROOM_JOIN_FAILED`, `ROOM_JOIN_TIMEOUT` o `TOO_MANY_PENDING_JOINS`. |
 | `room:joined` | servidor → cliente | `{ roomId, roomName, onlineUsers: [{ uid, displayName }] }`. | Se emite solo después de comprobar y unir el socket a la sala. |
+| `room:updated` | servidor → miembros conectados de la sala | `{ roomId: string, roomName: string }`. Se emite cuando Firestore notifica un cambio en `nombre` de una sala activa. | No aplica. |
 | `room:leave` | cliente → servidor | `{ roomId }`. | `room:error`: `INVALID_ROOM_ID`, `NOT_IN_ROOM` o `ROOM_LEAVE_FAILED`. |
 | `room:left` | servidor → cliente | `{ roomId }` tras completar una salida solicitada, incluso si coincide con el cierre. | No se emite si la solicitud de salida es inválida. |
 | `room:deleted` | servidor → miembros conectados de la sala | `{ roomId }`. Se emite al observar el cierre o la eliminación, también si se originó al eliminar una cuenta. | Los sockets salen solo de esa sala y se elimina su presencia en ella. |
@@ -102,6 +103,26 @@ Si el plazo vence mientras Firebase Auth sigue verificando, el cliente recibe
 `ROOM_JOIN_TIMEOUT` y esa verificación sigue ocupando un cupo hasta que termina.
 El servidor responde `TOO_MANY_PENDING_JOINS` si se agotan los cupos o si se
 reintenta la misma sala mientras el intento vencido todavía ocupa su cupo.
+
+### Cambio de nombre de una sala
+
+Cuando `PATCH /api/rooms/:id` guarda `nombre` en Firestore, el listener de
+`rooms/{roomId}` detecta el cambio y realtime emite `room:updated` a los miembros
+conectados de esa sala. El payload contiene exactamente dos campos de tipo `string`.
+
+```json
+{ "roomId": "room-a", "roomName": "Sala de física" }
+```
+
+Registra el listener de `room:updated` antes de enviar `room:join`. Usa `roomId`
+para identificar la sala y muestra `roomName` como su nuevo nombre sin recargar
+la página. Al ingresar o reconectar, `room:joined` proporciona el nombre inicial.
+
+El primer nombre observado establece la referencia. Los snapshots con el mismo
+nombre se omiten, incluso si cambian otros campos. Si Firestore interrumpe la
+suscripción, realtime conserva el último nombre observado para detectar cambios
+al reanudarla. Cuando aparece `closingAt` o desaparece el documento, realtime
+emite `room:deleted`, cancela la vigilancia y descarta actualizaciones posteriores.
 
 ### Renovación del token
 

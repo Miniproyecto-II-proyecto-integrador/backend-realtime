@@ -34,6 +34,14 @@ export async function obtenerSala(
 
 export const observarSala: ObservarSala = (roomId, alCambiar, alFallar) =>
   obtenerFirestore().collection(ROOMS).doc(roomId).onSnapshot(
-    (snapshot) => alCambiar(snapshot.exists && snapshot.get("closingAt") === undefined),
+    (snapshot) => {
+      if (!snapshot.exists || snapshot.get("closingAt") !== undefined) {
+        alCambiar({ activa: false });
+        return;
+      }
+
+      const nombre: unknown = snapshot.get("nombre");
+      alCambiar({ activa: true, nombre: typeof nombre === "string" ? nombre : undefined });
+    },
     alFallar,
   );
