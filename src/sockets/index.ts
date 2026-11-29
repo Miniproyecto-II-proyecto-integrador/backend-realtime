@@ -373,6 +373,9 @@ export function configurarSockets(
       }
       io.in(canal).socketsLeave(canal);
     },
+    (roomId, roomName) => {
+      io.to(canalSala(roomId)).emit("room:updated", { roomId, roomName });
+    },
   );
   io.use(crearMiddlewareSocketAuth(dependencies.verifyIdToken));
 

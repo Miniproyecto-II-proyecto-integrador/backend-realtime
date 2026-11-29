@@ -7,7 +7,7 @@ import { observarSala, obtenerSala } from "../repositories/rooms.repository";
 import {
   EliminacionCuentaEnCursoError, PerfilEmisorNoEncontradoError, SalaNoEncontradaError,
 } from "../types/domainErrors";
-import { SalaDocumento } from "../types/room";
+import { EstadoSalaObservada, SalaDocumento } from "../types/room";
 
 it("el repositorio deja de admitir ingresos y escrituras si closingAt existe", async (t) => {
   const fecha = firestore.Timestamp.fromMillis(1000);
@@ -65,7 +65,7 @@ it("el repositorio deja de admitir ingresos y escrituras si closingAt existe", a
     },
   }));
 
-  const estados: boolean[] = [];
+  const estados: EstadoSalaObservada[] = [];
   const salir = observarSala(
     "room-a",
     (estado) => estados.push(estado),
@@ -76,7 +76,12 @@ it("el repositorio deja de admitir ingresos y escrituras si closingAt existe", a
   assert.equal((await obtenerSala("room-a"))?.id, "room-a");
   assert.equal((await guardarMensaje("room-a", mensaje)).id, "message-a");
 
-  sala = { ...sala!, closingAt: fecha };
+  sala = { ...salaActiva, ownerUid: "otro" };
+  cambio(snapshot());
+  sala = { ...sala, nombre: "Sala nueva" };
+  cambio(snapshot());
+
+  sala = { ...sala, nombre: "Nombre al cerrar", closingAt: fecha };
   cambio(snapshot());
   assert.equal(await obtenerSala("room-a"), null);
   await assert.rejects(guardarMensaje("room-a", mensaje), SalaNoEncontradaError);
@@ -85,7 +90,13 @@ it("el repositorio deja de admitir ingresos y escrituras si closingAt existe", a
   cambio(snapshot());
   assert.equal(await obtenerSala("room-a"), null);
   await assert.rejects(guardarMensaje("room-a", mensaje), SalaNoEncontradaError);
-  assert.deepEqual(estados, [true, false, false]);
+  assert.deepEqual(estados, [
+    { activa: true, nombre: "Sala A" },
+    { activa: true, nombre: "Sala A" },
+    { activa: true, nombre: "Sala nueva" },
+    { activa: false },
+    { activa: false },
+  ]);
   assert.equal(crearMensaje.mock.callCount(), 1);
   salir();
   assert.equal(cancelar.mock.callCount(), 1);

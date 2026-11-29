@@ -7,8 +7,12 @@ export interface SalaDocumento {
   closingAt?: Timestamp;
 }
 
+export type EstadoSalaObservada =
+  | { activa: true; nombre?: string }
+  | { activa: false };
+
 export type ObservarSala = (
   roomId: string,
-  alCambiar: (activa: boolean) => void,
+  alCambiar: (estado: EstadoSalaObservada) => void,
   alFallar: (error: unknown) => void,
 ) => () => void;

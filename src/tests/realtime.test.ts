@@ -14,11 +14,13 @@ import {
   ClientToServerEvents,
   MensajeNuevoPayload,
   PresenceUpdatePayload,
+  SalaActualizadaPayload,
   SalaErrorPayload,
   SalaUnidaPayload,
   ServerToClientEvents,
 } from "../types/events";
 import { MensajePersistido } from "../types/message";
+import { EstadoSalaObservada } from "../types/room";
 import { RealtimeDependencies } from "../sockets";
 import { PerfilEmisorNoEncontradoError, SalaNoEncontradaError } from "../types/domainErrors";
 
@@ -36,13 +38,14 @@ interface Harness {
   messages: MensajePersistido[];
   suscripciones: Map<string, Suscripcion[]>;
   cerrarSala(id: string, notificar?: boolean): void;
+  renombrarSala(roomId: string, nombre: string): void;
   connect(token?: string): Cliente;
   close(): Promise<void>;
 }
 
 interface Suscripcion {
   activa: boolean;
-  notificar(activa: boolean): void;
+  notificar(estado: EstadoSalaObservada): void;
   fallar(error: Error): void;
 }
 
@@ -50,8 +53,24 @@ async function crearHarness(
   overrides: Partial<RealtimeDependencies> = {},
 ): Promise<Harness> {
   const messages: MensajePersistido[] = [];
+  const salasPersistidas = new Map(salas);
   const cerradas = new Set<string>();
   const suscripciones = new Map<string, Suscripcion[]>();
+
+  function leerEstadoSala(roomId: string): EstadoSalaObservada {
+    const sala = salasPersistidas.get(roomId);
+    return sala && !cerradas.has(roomId)
+      ? { activa: true, nombre: sala.nombre }
+      : { activa: false };
+  }
+
+  function notificarEstadoSala(roomId: string): void {
+    const estado = leerEstadoSala(roomId);
+    for (const suscripcion of suscripciones.get(roomId) ?? []) {
+      if (suscripcion.activa) suscripcion.notificar(estado);
+    }
+  }
+
   const dependencies: RealtimeDependencies = {
     async verifyIdToken(token) {
       const users: Record<string, { uid: string; name: string }> = {
@@ -72,7 +91,7 @@ async function crearHarness(
       });
     },
     async getRoom(roomId) {
-      return cerradas.has(roomId) ? null : salas.get(roomId) ?? null;
+      return cerradas.has(roomId) ? null : salasPersistidas.get(roomId) ?? null;
     },
     watchRoom(roomId, alCambiar, alFallar) {
       const suscripcion = { activa: true, notificar: alCambiar, fallar: alFallar };
@@ -80,7 +99,7 @@ async function crearHarness(
       anteriores.push(suscripcion);
       suscripciones.set(roomId, anteriores);
       queueMicrotask(() => {
-        if (suscripcion.activa) alCambiar(salas.has(roomId) && !cerradas.has(roomId));
+        if (suscripcion.activa) alCambiar(leerEstadoSala(roomId));
       });
       return () => { suscripcion.activa = false; };
     },
@@ -113,11 +132,13 @@ async function crearHarness(
     suscripciones,
     cerrarSala(roomId, notificar = true) {
       cerradas.add(roomId);
-      if (notificar) {
-        for (const suscripcion of suscripciones.get(roomId) ?? []) {
-          if (suscripcion.activa) suscripcion.notificar(false);
-        }
-      }
+      if (notificar) notificarEstadoSala(roomId);
+    },
+    renombrarSala(roomId, nombre) {
+      const sala = salasPersistidas.get(roomId);
+      assert.ok(sala);
+      salasPersistidas.set(roomId, { ...sala, nombre });
+      notificarEstadoSala(roomId);
     },
     connect(token) {
       const client = crearCliente(url, {
@@ -214,7 +235,42 @@ describe("servidor realtime", () => {
     return harness;
   }
 
-  it("notifica el cierre solo a los miembros y conserva sus otras salas", async () => {
+  it("emite el cambio de nombre solo a los miembros y omite snapshots con el mismo nombre", { timeout: 5_000 }, async (t) => {
+    const harness = await nuevoHarness();
+    const broadcast = t.mock.method(harness.app.io.sockets.adapter, "broadcast");
+    const alice = harness.connect("alice");
+    const bob = harness.connect("bob");
+    const invitado = harness.connect("guest");
+    const fueraDeSala: SalaActualizadaPayload[] = [];
+    invitado.on("room:updated", (payload) => fueraDeSala.push(payload));
+    await Promise.all([alice, bob, invitado].map(conectado));
+    await Promise.all([
+      ingresar(alice, "room-a"),
+      ingresar(bob, "room-a"),
+      ingresar(invitado, "room-b"),
+    ]);
+
+    const actualizaciones = () => broadcast.mock.calls
+      .filter(({ arguments: [packet] }) => packet.data[0] === "room:updated");
+    assert.equal(actualizaciones().length, 0, "el snapshot inicial establece el nombre");
+    harness.renombrarSala("room-a", "Sala A");
+    assert.equal(actualizaciones().length, 0);
+
+    const avisos = Promise.all([alice, bob].map((cliente) =>
+      new Promise<SalaActualizadaPayload>((resolve) => cliente.once("room:updated", resolve))
+    ));
+    harness.renombrarSala("room-a", "Sala de física");
+    harness.renombrarSala("room-a", "Sala de física");
+    const esperado = { roomId: "room-a", roomName: "Sala de física" };
+    assert.deepEqual(await avisos, [esperado, esperado]);
+    await ingresar(invitado, "room-b");
+    assert.deepEqual(fueraDeSala, []);
+    const [emision] = actualizaciones();
+    assert.equal(actualizaciones().length, 1);
+    assert.deepEqual(emision.arguments[1].rooms, new Set(["study-room:room-a"]));
+  });
+
+  it("notifica el cierre solo a los miembros y conserva sus otras salas", async (t) => {
     const harness = await nuevoHarness();
     const alice = harness.connect("alice");
     const bob = harness.connect("bob");
@@ -226,6 +282,7 @@ describe("servidor realtime", () => {
     await ingresar(invitado, "room-b");
     const aliceId = alice.id!;
     const bobId = bob.id!;
+    const broadcast = t.mock.method(harness.app.io.sockets.adapter, "broadcast");
     const recibidos: string[] = [];
     alice.on("room:deleted", ({ roomId }) => recibidos.push(roomId));
     invitado.on("room:deleted", ({ roomId }) => recibidos.push(`invitado:${roomId}`));
@@ -234,8 +291,10 @@ describe("servidor realtime", () => {
     const suscripciones = harness.suscripciones.get("room-a")!;
     assert.equal(suscripciones.length, 1);
     harness.cerrarSala("room-a");
-    suscripciones[0].notificar(false);
+    suscripciones[0].notificar({ activa: true, nombre: "Nombre tardío" });
+    suscripciones[0].notificar({ activa: false });
     assert.deepEqual(await avisos, [{ roomId: "room-a" }, { roomId: "room-a" }]);
+    assert.ok(broadcast.mock.calls.every(({ arguments: [packet] }) => packet.data[0] !== "room:updated"));
     assert.equal(suscripciones[0].activa, false);
     assert.deepEqual(harness.app.presence.usuariosEnSala("room-a"), []);
     assert.equal(harness.app.io.sockets.adapter.rooms.has("study-room:room-a"), false);
@@ -593,23 +652,31 @@ describe("servidor realtime", () => {
     assert.deepEqual(harness.messages, []);
   });
 
-  it("recupera un listener fallido e ignora callbacks obsoletos", async () => {
+  it("recupera un listener fallido, detecta renombres durante el reintento e ignora callbacks obsoletos", { timeout: 5_000 }, async () => {
     const harness = await nuevoHarness();
     const alice = harness.connect("alice");
     await conectado(alice);
     await ingresar(alice, "room-a");
     const suscripciones = harness.suscripciones.get("room-a")!;
     const anterior = suscripciones[0];
+    const actualizacion = new Promise<SalaActualizadaPayload>((resolve) => alice.once("room:updated", resolve));
     anterior.fallar(new Error("Listener fallido simulado"));
-    anterior.notificar(false);
+    anterior.notificar({ activa: true, nombre: "Nombre obsoleto" });
+    anterior.notificar({ activa: false });
     assert.equal(anterior.activa, false);
     assert.equal(harness.app.presence.usuariosEnSala("room-a").length, 1);
 
+    harness.renombrarSala("room-a", "Nuevo nombre durante el reintento");
+    assert.deepEqual(await actualizacion, { roomId: "room-a", roomName: "Nuevo nombre durante el reintento" });
+    assert.equal(suscripciones.length, 2);
+
+    suscripciones[1].fallar(new Error("Segundo fallo simulado del listener"));
     const aviso = salaEliminada(alice);
     harness.cerrarSala("room-a", false);
     assert.deepEqual(await aviso, { roomId: "room-a" });
-    assert.equal(suscripciones.length, 2);
+    assert.equal(suscripciones.length, 3);
     assert.equal(suscripciones[1].activa, false);
+    assert.equal(suscripciones[2].activa, false);
     assert.deepEqual(harness.app.presence.usuariosEnSala("room-a"), []);
   });
 

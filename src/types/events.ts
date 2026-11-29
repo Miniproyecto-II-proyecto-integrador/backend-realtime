@@ -9,6 +9,11 @@ export interface SalaUnidaPayload {
   onlineUsers: UsuarioPresente[];
 }
 
+export interface SalaActualizadaPayload {
+  roomId: string;
+  roomName: string;
+}
+
 export interface SalaErrorPayload {
   roomId?: string;
   code: string;
@@ -39,6 +44,7 @@ export interface ClientToServerEvents {
 
 export interface ServerToClientEvents {
   "room:joined": (payload: SalaUnidaPayload) => void;
+  "room:updated": (payload: SalaActualizadaPayload) => void;
   "room:left": (payload: { roomId: string }) => void;
   "room:deleted": (payload: { roomId: string }) => void;
   "room:error": (payload: SalaErrorPayload) => void;
