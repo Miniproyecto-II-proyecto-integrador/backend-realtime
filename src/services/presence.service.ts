@@ -36,6 +36,7 @@ export class PresenceTracker {
       usuarios.set(usuario.uid, conexiones);
     }
     if (conexiones.membresias.has(socketId)) return false;
+    conexiones.usuario = usuario;
     conexiones.membresias.set(socketId, Symbol());
     if (!this.estadosPorSala.has(roomId)) this.estadosPorSala.set(roomId, new Map());
     this.estadosPorSala.get(roomId)!.set(socketId, { cameraEnabled: null, microphoneEnabled: null });

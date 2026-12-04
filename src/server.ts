@@ -1,3 +1,4 @@
+import { obtenerFirestore } from "./config/firebase";
 import { inicializarFirebaseAdmin } from "./config/firebase";
 import { env } from "./config/env";
 import { verificarTokenFirebase } from "./middlewares/socketAuth";
@@ -12,6 +13,13 @@ const { httpServer } = crearServidorRealtime(
     iceServers: env.iceServers,
     verifyIdToken: verificarTokenFirebase,
     getRoom: obtenerSala,
+    getProfile: async (uid) => {
+      const perfil = await obtenerFirestore().collection("users").doc(uid).get();
+      if (!perfil.exists) return null;
+      const username = perfil.get("username");
+      const avatar = perfil.get("avatar");
+      return { username: typeof username === "string" && username.trim() ? username : "Usuario", avatar: typeof avatar === "string" ? avatar : "" };
+    },
     watchRoom: observarSala,
     saveMessage: ({ roomId, ...mensaje }) => guardarMensaje(roomId, mensaje),
   },

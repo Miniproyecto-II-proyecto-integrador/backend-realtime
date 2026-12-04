@@ -1,6 +1,7 @@
 export interface UsuarioPresente {
   uid: string;
   displayName: string;
+  avatar: string;
 }
 
 export interface SalaUnidaPayload {
@@ -25,6 +26,7 @@ export interface MensajeNuevoPayload {
   roomId: string;
   senderUid: string;
   senderName: string;
+  senderAvatar?: string | null;
   content: string;
   createdAt: string;
 }
@@ -33,6 +35,7 @@ export interface PresenceUpdatePayload {
   roomId: string;
   uid: string;
   displayName: string;
+  avatar: string;
   status: "online" | "offline";
 }
 
@@ -45,6 +48,7 @@ export interface ParticipanteConexion extends EstadoDispositivos {
   socketId: string;
   uid: string;
   displayName: string;
+  avatar: string;
 }
 
 export interface ClientToServerEvents {

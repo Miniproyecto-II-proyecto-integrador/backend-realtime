@@ -50,7 +50,7 @@ it("el repositorio deja de admitir ingresos y escrituras si closingAt existe", a
         const resultado = await operacion({
           get: async (referencia: object) => referencia === salaRef
             ? snapshot()
-            : { exists: referencia === perfilRef ? perfilExiste : eliminandoCuenta },
+            : { exists: referencia === perfilRef ? perfilExiste : eliminandoCuenta, get: (campo: string) => campo === "username" ? "Invitado" : "avatar-1" },
           create: (...args: unknown[]) => escrituras.push(args),
         });
         if (reintentar) {
@@ -74,7 +74,10 @@ it("el repositorio deja de admitir ingresos y escrituras si closingAt existe", a
   const mensaje = { senderUid: "guest", senderName: "Invitado", content: "Hola" };
   cambio(snapshot());
   assert.equal((await obtenerSala("room-a"))?.id, "room-a");
-  assert.equal((await guardarMensaje("room-a", mensaje)).id, "message-a");
+  const guardado = await guardarMensaje("room-a", { ...mensaje, senderName: "Nombre del token" });
+  assert.equal(guardado.id, "message-a");
+  assert.equal(guardado.senderName, "Invitado");
+  assert.equal(guardado.senderAvatar, "avatar-1");
 
   sala = { ...salaActiva, ownerUid: "otro" };
   cambio(snapshot());

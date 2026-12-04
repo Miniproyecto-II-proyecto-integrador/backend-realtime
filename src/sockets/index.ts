@@ -34,6 +34,7 @@ interface AdmisionPendiente {
 
 export interface RealtimeDependencies {
   iceServers?: IceServerConfig[];
+  getProfile: (uid: string) => Promise<{ username: string; avatar: string } | null>;
   verifyIdToken: (token: string) => Promise<{ uid: string; name?: string }>;
   getRoom: (
     roomId: string,
@@ -168,6 +169,16 @@ async function ingresarSala(
       return;
     }
 
+    const perfil = await Promise.race([dependencies.getProfile(socket.data.uid), admision.cancelada]);
+    if (admision.signal.aborted || !socket.connected) return;
+    if (!perfil) {
+      emitirError(socket, "ACCOUNT_NOT_AVAILABLE", "No se encontró el perfil de Study Room.", roomId);
+      return;
+    }
+    if (sala.cerrada) {
+      emitirError(socket, "ROOM_NOT_FOUND", "La sala no existe.", roomId);
+      return;
+    }
     admision.enAdaptador = true;
     const canal = canalSala(roomId);
     await socket.join(canal);
@@ -180,7 +191,8 @@ async function ingresarSala(
     }
     const identity = {
       uid: socket.data.uid,
-      displayName: socket.data.displayName ?? "Usuario",
+      displayName: perfil.username,
+      avatar: perfil.avatar,
     };
     const becameOnline = presence.agregar(roomId, socket.id, identity);
     socket.emit("webrtc:ice-servers", { roomId, iceServers: dependencies.iceServers ?? [] });
