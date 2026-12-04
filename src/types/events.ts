@@ -36,7 +36,19 @@ export interface PresenceUpdatePayload {
   status: "online" | "offline";
 }
 
+export interface EstadoDispositivos {
+  cameraEnabled: boolean | null;
+  microphoneEnabled: boolean | null;
+}
+
+export interface ParticipanteConexion extends EstadoDispositivos {
+  socketId: string;
+  uid: string;
+  displayName: string;
+}
+
 export interface ClientToServerEvents {
+  "media:state": (payload: { roomId: string; cameraEnabled: boolean; microphoneEnabled: boolean }) => void;
   "webrtc:signal": (payload: { roomId: string; targetId: string; signal: { type: "offer" | "answer"; sdp: string } | { type: "candidate"; candidate: string; sdpMid?: string | null; sdpMLineIndex?: number | null; usernameFragment?: string | null } }) => void;
   "room:join": (payload: { roomId: string }) => void;
   "room:leave": (payload: { roomId: string }) => void;
@@ -45,8 +57,9 @@ export interface ClientToServerEvents {
 
 export interface ServerToClientEvents {
   "webrtc:ice-servers": (payload: { roomId: string; iceServers: import("../config/env").IceServerConfig[] }) => void;
-  "webrtc:peers": (payload: { roomId: string; peers: { socketId: string; uid: string; displayName: string }[] }) => void;
-  "webrtc:peer-joined": (payload: { roomId: string; socketId: string; uid: string; displayName: string }) => void;
+  "webrtc:peers": (payload: { roomId: string; peers: ParticipanteConexion[] }) => void;
+  "webrtc:peer-joined": (payload: { roomId: string } & ParticipanteConexion) => void;
+  "media:state": (payload: { roomId: string; socketId: string } & EstadoDispositivos) => void;
   "webrtc:peer-left": (payload: { roomId: string; socketId: string }) => void;
   "webrtc:signal": (payload: { roomId: string; fromId: string; signal: unknown }) => void;
   "room:joined": (payload: SalaUnidaPayload) => void;

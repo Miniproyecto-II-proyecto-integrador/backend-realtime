@@ -185,7 +185,7 @@ async function ingresarSala(
     const becameOnline = presence.agregar(roomId, socket.id, identity);
     socket.emit("webrtc:ice-servers", { roomId, iceServers: dependencies.iceServers ?? [] });
     socket.emit("webrtc:peers", { roomId, peers: presence.conexionesEnSala(roomId).filter((peer) => peer.socketId !== socket.id) });
-    socket.to(canal).emit("webrtc:peer-joined", { roomId, socketId: socket.id, ...identity });
+    socket.to(canal).emit("webrtc:peer-joined", { roomId, socketId: socket.id, ...identity, cameraEnabled: null, microphoneEnabled: null });
     socket.emit("room:joined", {
       roomId,
       roomName: room.nombre,
@@ -391,6 +391,8 @@ export function configurarSockets(
     const pendientes = new Map<string, AdmisionPendiente>();
     let enviosPendientes = 0;
     let senalesPendientes = 0;
+    let estadosPendientes = 0;
+    const versionesEstado = new Map<string, number>();
     socket.on("room:join", (payload) => {
       const roomId = leerRoomId(payload);
       if (!roomId) {
@@ -447,7 +449,39 @@ export function configurarSockets(
         });
     });
     socket.on("room:leave", (payload) => {
+      const roomId = leerRoomId(payload);
+      if (roomId) versionesEstado.delete(roomId);
       void salirSala(socket, payload, presence, io, vigilancia);
+    });
+    socket.on("media:state", async (payload) => {
+      const roomId = leerRoomId(payload);
+      const data = leerObjeto(payload);
+      if (!roomId || typeof data?.cameraEnabled !== "boolean" || typeof data?.microphoneEnabled !== "boolean") {
+        emitirError(socket, "INVALID_MEDIA_STATE", "El estado de cámara y micrófono no es válido.", roomId ?? undefined);
+        return;
+      }
+      const sala = vigilancia.obtener(roomId);
+      const membresia = presence.obtenerMembresia(roomId, socket.id, socket.data.uid);
+      if (!sala || sala.cerrada || !membresia) {
+        emitirError(socket, "NOT_IN_ROOM", "Debes ingresar a la sala para actualizar tus dispositivos.", roomId);
+        return;
+      }
+      if (estadosPendientes >= 8) {
+        emitirError(socket, "TOO_MANY_PENDING_MEDIA_STATES", "Espera a que termine la actualización.", roomId);
+        return;
+      }
+      const version = (versionesEstado.get(roomId) ?? 0) + 1;
+      versionesEstado.set(roomId, version);
+      estadosPendientes++;
+      try { await verificarSesionActual(socket, dependencies.verifyIdToken); }
+      catch (error) {
+        if (socket.connected && presence.obtenerMembresia(roomId, socket.id, socket.data.uid) === membresia) emitirErrorSesion(socket, roomId, error);
+        return;
+      } finally { estadosPendientes--; }
+      if (!socket.connected || sala.cerrada || versionesEstado.get(roomId) !== version || presence.obtenerMembresia(roomId, socket.id, socket.data.uid) !== membresia) return;
+      const estado = { cameraEnabled: data.cameraEnabled as boolean, microphoneEnabled: data.microphoneEnabled as boolean };
+      presence.actualizarEstado(roomId, socket.id, estado);
+      io.to(canalSala(roomId)).emit("media:state", { roomId, socketId: socket.id, ...estado });
     });
     socket.on("webrtc:signal", async (payload) => {
       const roomId = leerRoomId(payload);
