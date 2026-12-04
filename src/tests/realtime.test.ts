@@ -91,6 +91,7 @@ async function crearHarness(
         code: "auth/invalid-id-token",
       });
     },
+    async getProfile(uid) { return { username: ({ "uid-alice": "Alice", "uid-bob": "Bob", "uid-guest": "Guest" } as Record<string, string>)[uid] ?? "Usuario", avatar: "avatar-1" }; },
     async getRoom(roomId) {
       return cerradas.has(roomId) ? null : salasPersistidas.get(roomId) ?? null;
     },
@@ -236,6 +237,24 @@ describe("servidor realtime", () => {
     return harness;
   }
 
+  it("distribuye el username y avatar del perfil en presencia y WebRTC", { timeout: 5_000 }, async () => {
+    const harness = await crearHarness({ getProfile: async (uid) => ({ username: uid === "uid-alice" ? "alice_study" : "bob_study", avatar: uid === "uid-alice" ? "avatar-2" : "avatar-3" }) });
+    harnesses.add(harness);
+    const alice = harness.connect("alice");
+    const bob = harness.connect("bob");
+    await Promise.all([alice, bob].map(conectado));
+    assert.deepEqual((await ingresar(alice, "room-a")).onlineUsers, [{ uid: "uid-alice", displayName: "alice_study", avatar: "avatar-2" }]);
+    const online = presencia(alice, "uid-bob", "online");
+    const joined = new Promise<import("../types/events").ParticipanteConexion>((resolve) => alice.once("webrtc:peer-joined", resolve));
+    const peers = new Promise<import("../types/events").ParticipanteConexion[]>((resolve) => bob.once("webrtc:peers", ({ peers }) => resolve(peers)));
+    await ingresar(bob, "room-a");
+    assert.equal((await online).avatar, "avatar-3");
+    assert.equal((await joined).displayName, "bob_study");
+    assert.equal((await joined).avatar, "avatar-3");
+    assert.equal((await peers)[0].avatar, "avatar-2");
+    assert.equal((await peers)[0].displayName, "alice_study");
+  });
+
   it("sincroniza los estados de dispositivos y los entrega a quien entra después", { timeout: 5_000 }, async () => {
     const harness = await nuevoHarness();
     const alice = harness.connect("alice");
@@ -251,7 +270,7 @@ describe("servidor realtime", () => {
     assert.deepEqual(await actualizado, { roomId: "room-a", socketId: alice.id, cameraEnabled: true, microphoneEnabled: false });
     const listado = new Promise<import("../types/events").ParticipanteConexion[]>((resolve) => bob.once("webrtc:peers", ({ peers }) => resolve(peers)));
     await ingresar(bob, "room-a");
-    assert.deepEqual(await listado, [{ socketId: alice.id, uid: "uid-alice", displayName: "Alice", cameraEnabled: true, microphoneEnabled: false }]);
+    assert.deepEqual(await listado, [{ socketId: alice.id, uid: "uid-alice", displayName: "Alice", avatar: "avatar-1", cameraEnabled: true, microphoneEnabled: false }]);
     assert.equal(filtraciones, 0);
     const invalido = await errorDeSala(guest, () => guest.emit("media:state", { roomId: "room-a", cameraEnabled: false, microphoneEnabled: false }));
     assert.equal(invalido.code, "NOT_IN_ROOM");
@@ -875,7 +894,7 @@ describe("servidor realtime", () => {
     assert.equal(sala.roomId, "room-a");
     assert.equal(sala.roomName, "Sala A");
     assert.deepEqual(sala.onlineUsers, [
-      { uid: "uid-guest", displayName: "Guest" },
+      { uid: "uid-guest", displayName: "Guest", avatar: "avatar-1" },
     ]);
     assert.deepEqual(await ingresar(cliente, "room-a"), sala);
     assert.equal(harness.suscripciones.get("room-a")?.length, 1);
@@ -1204,7 +1223,7 @@ describe("servidor realtime", () => {
       alice.emit("message:send", { roomId: "room-a", content: "Antes de reingresar" });
     });
     assert.equal(sinIngreso.code, "NOT_IN_ROOM");
-    assert.deepEqual((await ingresar(alice, "room-a")).onlineUsers, [{ uid: "uid-alice", displayName: "Alice" }]);
+    assert.deepEqual((await ingresar(alice, "room-a")).onlineUsers, [{ uid: "uid-alice", displayName: "Alice", avatar: "avatar-1" }]);
     const recibido = new Promise<MensajeNuevoPayload>((resolve) => alice.once("message:new", resolve));
     alice.emit("message:send", { roomId: "room-a", content: "Después de reingresar" });
     assert.equal((await recibido).content, "Después de reingresar");
@@ -1362,6 +1381,7 @@ describe("servidor realtime", () => {
       presence.agregar("room-a", "socket-a", {
         uid: "uid-a",
         displayName: "A",
+        avatar: "avatar-1",
       }),
       true,
     );
@@ -1369,6 +1389,7 @@ describe("servidor realtime", () => {
       presence.agregar("room-a", "socket-b", {
         uid: "uid-a",
         displayName: "A",
+        avatar: "avatar-1",
       }),
       false,
     );

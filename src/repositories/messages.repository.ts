@@ -21,9 +21,7 @@ export async function guardarMensaje(
   const senderRef = db.collection(USERS).doc(mensaje.senderUid);
   const messageRef = roomRef.collection("messages").doc();
   const createdAt = Timestamp.now();
-  const documento = { ...mensaje, createdAt };
-
-  await db.runTransaction(async (transaction) => {
+  const documento = await db.runTransaction(async (transaction) => {
     const [room, deletion, sender] = await Promise.all([
       transaction.get(roomRef),
       transaction.get(deletionRef),
@@ -34,13 +32,17 @@ export async function guardarMensaje(
     }
     if (deletion.exists) throw new EliminacionCuentaEnCursoError();
     if (!sender.exists) throw new PerfilEmisorNoEncontradoError();
+    const username = sender.get("username");
+    const avatar = sender.get("avatar");
+    const documento = { ...mensaje, senderName: typeof username === "string" && username.trim() ? username : "Usuario", senderAvatar: typeof avatar === "string" ? avatar : null, createdAt };
     transaction.create(messageRef, documento);
+    return documento;
   });
 
   return {
     id: messageRef.id,
     roomId,
-    ...mensaje,
+    ...documento,
     createdAt: createdAt.toDate().toISOString(),
   };
 }

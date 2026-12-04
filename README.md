@@ -277,3 +277,9 @@ Para intercambiar una señal, el cliente emite `webrtc:signal` con `{ roomId, ta
 Al salir o desconectarse, los demás reciben `webrtc:peer-left` con `{ roomId, socketId }` y deben cerrar esa conexión WebRTC. Si se elimina la sala, `room:deleted` exige cerrar todas las conexiones y pistas locales. Al reconectarse se debe ingresar de nuevo y crear nuevas conexiones: los identificadores de socket cambian. El cliente debe detener las pistas locales al salir.
 
 Configura `WEBRTC_ICE_SERVERS` en Render como JSON, por ejemplo `[{"urls":"stun:servidor.example:3478"},{"urls":"turn:servidor.example:3478","username":"usuario","credential":"contraseña"}]`, sustituyendo los valores por los de un proveedor real. El valor predeterminado es `[]` y no garantiza conectividad entre redes. Las credenciales TURN se entregan a los clientes autenticados que ingresan a una sala: usa credenciales de corta duración emitidas por un proveedor si tu despliegue lo requiere y no reutilices secretos de administración. No se debe versionar el valor real. Las señales se verifican de nuevo con Firebase; el cliente debe tolerar que candidatos y descripciones lleguen en diferente orden, encolando candidatos hasta tener la descripción remota.
+
+### Identidad del perfil en realtime
+
+Al ingresar, `room:joined.onlineUsers`, `presence:update`, `webrtc:peers` y `webrtc:peer-joined` incluyen `uid`, `displayName` (username de Study Room) y `avatar` (identificador predefinido, URL o cadena vacía). Los datos se consultan del perfil en Firestore al entrar. Si no existe el perfil, se rechaza el ingreso con `ACCOUNT_NOT_AVAILABLE`.
+
+`message:new` incluye `senderName` y `senderAvatar`, obtenidos del perfil al guardar el mensaje. El historial HTTP también devuelve `senderAvatar` para mensajes nuevos; los mensajes antiguos pueden no tenerlo. Al eliminar una cuenta se borra el avatar guardado junto con la identidad del remitente.
