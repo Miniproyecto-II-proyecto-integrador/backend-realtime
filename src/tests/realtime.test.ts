@@ -236,6 +236,55 @@ describe("servidor realtime", () => {
     return harness;
   }
 
+  it("sincroniza los estados de dispositivos y los entrega a quien entra después", { timeout: 5_000 }, async () => {
+    const harness = await nuevoHarness();
+    const alice = harness.connect("alice");
+    const bob = harness.connect("bob");
+    const guest = harness.connect("guest");
+    await Promise.all([alice, bob, guest].map(conectado));
+    await ingresar(alice, "room-a");
+    await ingresar(guest, "room-b");
+    let filtraciones = 0;
+    guest.on("media:state", () => filtraciones++);
+    const actualizado = new Promise<unknown>((resolve) => alice.once("media:state", resolve));
+    alice.emit("media:state", { roomId: "room-a", cameraEnabled: true, microphoneEnabled: false });
+    assert.deepEqual(await actualizado, { roomId: "room-a", socketId: alice.id, cameraEnabled: true, microphoneEnabled: false });
+    const listado = new Promise<import("../types/events").ParticipanteConexion[]>((resolve) => bob.once("webrtc:peers", ({ peers }) => resolve(peers)));
+    await ingresar(bob, "room-a");
+    assert.deepEqual(await listado, [{ socketId: alice.id, uid: "uid-alice", displayName: "Alice", cameraEnabled: true, microphoneEnabled: false }]);
+    assert.equal(filtraciones, 0);
+    const invalido = await errorDeSala(guest, () => guest.emit("media:state", { roomId: "room-a", cameraEnabled: false, microphoneEnabled: false }));
+    assert.equal(invalido.code, "NOT_IN_ROOM");
+    const salida = new Promise<void>((resolve) => alice.once("room:left", () => resolve()));
+    alice.emit("room:leave", { roomId: "room-a" });
+    await salida;
+    const listadoNuevo = new Promise<import("../types/events").ParticipanteConexion[]>((resolve) => alice.once("webrtc:peers", ({ peers }) => resolve(peers)));
+    await ingresar(alice, "room-a");
+    assert.equal((await listadoNuevo)[0].cameraEnabled, null);
+  });
+
+  it("conserva el estado más reciente si Auth termina fuera de orden", { timeout: 5_000 }, async () => {
+    const primera = diferir<{ uid: string; name?: string }>();
+    let bloquear = false;
+    let llamadas = 0;
+    const harness = await crearHarness({ verifyIdToken: async () => {
+      if (bloquear && ++llamadas === 1) return primera.promesa;
+      return { uid: "uid-alice", name: "Alice" };
+    } });
+    harnesses.add(harness);
+    const alice = harness.connect("alice");
+    await conectado(alice);
+    await ingresar(alice, "room-a");
+    bloquear = true;
+    alice.emit("media:state", { roomId: "room-a", cameraEnabled: true, microphoneEnabled: true });
+    const ultimo = new Promise<void>((resolve) => alice.once("media:state", () => resolve()));
+    alice.emit("media:state", { roomId: "room-a", cameraEnabled: false, microphoneEnabled: false });
+    await ultimo;
+    primera.resolver({ uid: "uid-alice" });
+    await esperar(30);
+    assert.equal(harness.app.presence.conexionesEnSala("room-a")[0].cameraEnabled, false);
+  });
+
   it("enruta señales solo entre conexiones de la misma sala y anuncia su salida", { timeout: 5_000 }, async () => {
     const harness = await nuevoHarness();
     const alice = harness.connect("alice");
