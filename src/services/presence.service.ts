@@ -115,4 +115,10 @@ export class PresenceTracker {
       ({ usuario }) => usuario,
     );
   }
+
+  conexionesEnSala(roomId: string): { socketId: string; uid: string; displayName: string }[] {
+    return [...(this.usuariosPorSala.get(roomId)?.values() ?? [])].flatMap(({ usuario, membresias }) =>
+      [...membresias.keys()].map((socketId) => ({ socketId, ...usuario })),
+    );
+  }
 }

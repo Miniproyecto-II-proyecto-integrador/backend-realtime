@@ -258,3 +258,20 @@ valor predeterminado y usa `./Dockerfile` como **Dockerfile Path**. Configura
 `FIREBASE_SERVICE_ACCOUNT_JSON` y `CORS_ORIGINS` en el panel de variables de
 entorno. Render proporciona `PORT`. Usa `/health` como health check y mantén
 una sola instancia mientras la presencia y los eventos sean locales.
+
+## Señalización WebRTC
+
+El servidor autentica cada conexión y enruta señales entre sockets que ya ingresaron a la misma sala. Los medios viajan directamente entre navegadores; el servidor no transmite audio ni video.
+
+```text
+Navegador A <-- Socket.IO --> servidor realtime <-- Socket.IO --> Navegador B
+Navegador A <------------------ WebRTC P2P ------------------> Navegador B
+```
+
+Al ingresar, `webrtc:ice-servers` entrega `{ roomId, iceServers }` y `webrtc:peers` entrega `{ roomId, peers: [{ socketId, uid, displayName }] }` al nuevo socket. Los demás reciben `webrtc:peer-joined` con esos mismos datos de la nueva conexión. El recién llegado inicia una negociación con cada socket de `peers`; los demás esperan su oferta, evitando ofertas simultáneas. Una conexión es un socket, por lo que una persona con dos pestañas aparece dos veces en esta lista, aunque la presencia del chat agrupe por usuario. Registrar los listeners antes de `room:join`.
+
+Para intercambiar una señal, el cliente emite `webrtc:signal` con `{ roomId, targetId, signal }`; el destinatario recibe `{ roomId, fromId, signal }`. `signal` acepta `{ type: "offer" | "answer", sdp: string }` o `{ type: "candidate", candidate: string, sdpMid?: string | null, sdpMLineIndex?: number | null, usernameFragment?: string | null }`. Se rechazan señales inválidas y destinos fuera de la sala mediante `room:error`. El servidor obtiene `fromId` de la conexión, no del cliente.
+
+Al salir o desconectarse, los demás reciben `webrtc:peer-left` con `{ roomId, socketId }` y deben cerrar esa conexión WebRTC. Si se elimina la sala, `room:deleted` exige cerrar todas las conexiones y pistas locales. Al reconectarse se debe ingresar de nuevo y crear nuevas conexiones: los identificadores de socket cambian. El cliente debe detener las pistas locales al salir.
+
+Configura `WEBRTC_ICE_SERVERS` en Render como JSON, por ejemplo `[{"urls":"stun:servidor.example:3478"},{"urls":"turn:servidor.example:3478","username":"usuario","credential":"contraseña"}]`, sustituyendo los valores por los de un proveedor real. El valor predeterminado es `[]` y no garantiza conectividad entre redes. Las credenciales TURN se entregan a los clientes autenticados que ingresan a una sala: usa credenciales de corta duración emitidas por un proveedor si tu despliegue lo requiere y no reutilices secretos de administración. No se debe versionar el valor real. Las señales se verifican de nuevo con Firebase; el cliente debe tolerar que candidatos y descripciones lleguen en diferente orden, encolando candidatos hasta tener la descripción remota.
