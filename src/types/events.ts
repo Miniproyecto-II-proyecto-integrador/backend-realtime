@@ -37,12 +37,18 @@ export interface PresenceUpdatePayload {
 }
 
 export interface ClientToServerEvents {
+  "webrtc:signal": (payload: { roomId: string; targetId: string; signal: { type: "offer" | "answer"; sdp: string } | { type: "candidate"; candidate: string; sdpMid?: string | null; sdpMLineIndex?: number | null; usernameFragment?: string | null } }) => void;
   "room:join": (payload: { roomId: string }) => void;
   "room:leave": (payload: { roomId: string }) => void;
   "message:send": (payload: { roomId: string; content: string }) => void;
 }
 
 export interface ServerToClientEvents {
+  "webrtc:ice-servers": (payload: { roomId: string; iceServers: import("../config/env").IceServerConfig[] }) => void;
+  "webrtc:peers": (payload: { roomId: string; peers: { socketId: string; uid: string; displayName: string }[] }) => void;
+  "webrtc:peer-joined": (payload: { roomId: string; socketId: string; uid: string; displayName: string }) => void;
+  "webrtc:peer-left": (payload: { roomId: string; socketId: string }) => void;
+  "webrtc:signal": (payload: { roomId: string; fromId: string; signal: unknown }) => void;
   "room:joined": (payload: SalaUnidaPayload) => void;
   "room:updated": (payload: SalaActualizadaPayload) => void;
   "room:left": (payload: { roomId: string }) => void;

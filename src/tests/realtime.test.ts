@@ -23,6 +23,7 @@ import { MensajePersistido } from "../types/message";
 import { EstadoSalaObservada } from "../types/room";
 import { RealtimeDependencies } from "../sockets";
 import { PerfilEmisorNoEncontradoError, SalaNoEncontradaError } from "../types/domainErrors";
+import { leerIceServers } from "../config/env";
 
 type Cliente = SocketCliente<ServerToClientEvents, ClientToServerEvents>;
 
@@ -234,6 +235,88 @@ describe("servidor realtime", () => {
     harnesses.add(harness);
     return harness;
   }
+
+  it("enruta señales solo entre conexiones de la misma sala y anuncia su salida", { timeout: 5_000 }, async () => {
+    const harness = await nuevoHarness();
+    const alice = harness.connect("alice");
+    const bob = harness.connect("bob");
+    const invitado = harness.connect("guest");
+    await Promise.all([alice, bob, invitado].map(conectado));
+    await ingresar(alice, "room-a");
+    const peers = new Promise<{ peers: { socketId: string }[] }>((resolve) => bob.once("webrtc:peers", resolve));
+    await ingresar(bob, "room-a");
+    assert.equal((await peers).peers[0].socketId, alice.id);
+    await ingresar(invitado, "room-b");
+    const recibida = new Promise<unknown>((resolve) => bob.once("webrtc:signal", resolve));
+    alice.emit("webrtc:signal", { roomId: "room-a", targetId: bob.id!, signal: { type: "offer", sdp: "oferta" } });
+    assert.deepEqual(await recibida, { roomId: "room-a", fromId: alice.id, signal: { type: "offer", sdp: "oferta" } });
+    const error = await errorDeSala(alice, () => alice.emit("webrtc:signal", { roomId: "room-a", targetId: invitado.id!, signal: { type: "candidate", candidate: "x" } }));
+    assert.equal(error.code, "INVALID_SIGNAL_TARGET");
+    const salida = new Promise<{ socketId: string }>((resolve) => alice.once("webrtc:peer-left", resolve));
+    const bobId = bob.id;
+    bob.disconnect();
+    assert.equal((await salida).socketId, bobId);
+  });
+
+  it("entrega la configuración ICE solo después de ingresar y valida sus valores", { timeout: 5_000 }, async () => {
+    const iceServers = leerIceServers('[{"urls":"stun:example.org"},{"urls":"turn:example.org","username":"u","credential":"p"}]');
+    assert.throws(() => leerIceServers('[{"urls":"turn:example.org"}]'));
+    assert.throws(() => leerIceServers('[{"urls":"https://example.org"}]'));
+    assert.throws(() => leerIceServers('no json'));
+    const harness = await crearHarness({ iceServers });
+    harnesses.add(harness);
+    const alice = harness.connect("alice");
+    await conectado(alice);
+    const datos = new Promise<{ roomId: string; iceServers: unknown[] }>((resolve) => alice.once("webrtc:ice-servers", resolve));
+    await ingresar(alice, "room-a");
+    assert.deepEqual(await datos, { roomId: "room-a", iceServers });
+  });
+
+  it("descarta señales pendientes si el emisor sale antes de validar su sesión", { timeout: 5_000 }, async () => {
+    const verificacion = diferir<{ uid: string; name?: string }>();
+    let bloquear = false;
+    const harness = await crearHarness({ verifyIdToken: async (token) => {
+      if (bloquear && token === "alice") return verificacion.promesa;
+      return { uid: token === "alice" ? "uid-alice" : "uid-bob", name: token };
+    } });
+    harnesses.add(harness);
+    const alice = harness.connect("alice");
+    const bob = harness.connect("bob");
+    await Promise.all([alice, bob].map(conectado));
+    await ingresar(alice, "room-a");
+    await ingresar(bob, "room-a");
+    let recibidas = 0;
+    bob.on("webrtc:signal", () => recibidas++);
+    bloquear = true;
+    alice.emit("webrtc:signal", { roomId: "room-a", targetId: bob.id!, signal: { type: "answer", sdp: "respuesta" } });
+    await esperar(20);
+    const salida = new Promise<void>((resolve) => alice.once("room:left", () => resolve()));
+    alice.emit("room:leave", { roomId: "room-a" });
+    await salida;
+    verificacion.resolver({ uid: "uid-alice" });
+    await esperar(30);
+    assert.equal(recibidas, 0);
+    const error = await errorDeSala(alice, () => alice.emit("webrtc:signal", { roomId: "room-a", targetId: bob.id!, signal: { type: "candidate", candidate: "x" } }));
+    assert.equal(error.code, "INVALID_SIGNAL_TARGET");
+  });
+
+  it("descubre cuatro conexiones y reenvía candidatos y respuestas entre pares", { timeout: 5_000 }, async () => {
+    const harness = await nuevoHarness();
+    const clientes = ["alice", "alice2", "bob", "guest"].map((token) => harness.connect(token));
+    await Promise.all(clientes.map(conectado));
+    for (let i = 0; i < clientes.length; i++) {
+      const listado = new Promise<{ peers: { socketId: string }[] }>((resolve) => clientes[i].once("webrtc:peers", resolve));
+      await ingresar(clientes[i], "room-a");
+      assert.equal((await listado).peers.length, i);
+    }
+    const [primero, segundo, tercero, cuarto] = clientes;
+    const candidato = new Promise<unknown>((resolve) => cuarto.once("webrtc:signal", resolve));
+    primero.emit("webrtc:signal", { roomId: "room-a", targetId: cuarto.id!, signal: { type: "candidate", candidate: "candidate:1", sdpMid: "0", sdpMLineIndex: 0 } });
+    assert.deepEqual(await candidato, { roomId: "room-a", fromId: primero.id, signal: { type: "candidate", candidate: "candidate:1", sdpMid: "0", sdpMLineIndex: 0 } });
+    const respuesta = new Promise<unknown>((resolve) => segundo.once("webrtc:signal", resolve));
+    tercero.emit("webrtc:signal", { roomId: "room-a", targetId: segundo.id!, signal: { type: "answer", sdp: "respuesta" } });
+    assert.deepEqual(await respuesta, { roomId: "room-a", fromId: tercero.id, signal: { type: "answer", sdp: "respuesta" } });
+  });
 
   it("emite el cambio de nombre solo a los miembros y omite snapshots con el mismo nombre", { timeout: 5_000 }, async (t) => {
     const harness = await nuevoHarness();

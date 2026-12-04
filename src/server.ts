@@ -9,6 +9,7 @@ inicializarFirebaseAdmin();
 
 const { httpServer } = crearServidorRealtime(
   {
+    iceServers: env.iceServers,
     verifyIdToken: verificarTokenFirebase,
     getRoom: obtenerSala,
     watchRoom: observarSala,

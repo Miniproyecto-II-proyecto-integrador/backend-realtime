@@ -14,6 +14,7 @@ import {
 } from "../types/domainErrors";
 import { MensajePersistido } from "../types/message";
 import { ObservarSala } from "../types/room";
+import { IceServerConfig } from "../config/env";
 
 const MAX_ROOM_ID_LENGTH = 128;
 const MAX_MESSAGE_LENGTH = 2000;
@@ -32,6 +33,7 @@ interface AdmisionPendiente {
 }
 
 export interface RealtimeDependencies {
+  iceServers?: IceServerConfig[];
   verifyIdToken: (token: string) => Promise<{ uid: string; name?: string }>;
   getRoom: (
     roomId: string,
@@ -156,6 +158,8 @@ async function ingresarSala(
 
     if (!socket.connected) return;
     if (presence.tieneConexion(roomId, socket.id, socket.data.uid)) {
+      socket.emit("webrtc:ice-servers", { roomId, iceServers: dependencies.iceServers ?? [] });
+      socket.emit("webrtc:peers", { roomId, peers: presence.conexionesEnSala(roomId).filter((peer) => peer.socketId !== socket.id) });
       socket.emit("room:joined", {
         roomId,
         roomName: room.nombre,
@@ -179,6 +183,9 @@ async function ingresarSala(
       displayName: socket.data.displayName ?? "Usuario",
     };
     const becameOnline = presence.agregar(roomId, socket.id, identity);
+    socket.emit("webrtc:ice-servers", { roomId, iceServers: dependencies.iceServers ?? [] });
+    socket.emit("webrtc:peers", { roomId, peers: presence.conexionesEnSala(roomId).filter((peer) => peer.socketId !== socket.id) });
+    socket.to(canal).emit("webrtc:peer-joined", { roomId, socketId: socket.id, ...identity });
     socket.emit("room:joined", {
       roomId,
       roomName: room.nombre,
@@ -245,6 +252,7 @@ async function salirSala(
   }
 
   const salida = presence.quitar(roomId, socket.id);
+  if (salida) io.to(canalSala(roomId)).emit("webrtc:peer-left", { roomId, socketId: socket.id });
   vigilancia.liberarSiVacia(roomId);
   socket.emit("room:left", { roomId });
   if (salida?.quedoOffline) {
@@ -382,6 +390,7 @@ export function configurarSockets(
   io.on("connection", (socket) => {
     const pendientes = new Map<string, AdmisionPendiente>();
     let enviosPendientes = 0;
+    let senalesPendientes = 0;
     socket.on("room:join", (payload) => {
       const roomId = leerRoomId(payload);
       if (!roomId) {
@@ -440,6 +449,50 @@ export function configurarSockets(
     socket.on("room:leave", (payload) => {
       void salirSala(socket, payload, presence, io, vigilancia);
     });
+    socket.on("webrtc:signal", async (payload) => {
+      const roomId = leerRoomId(payload);
+      const data = leerObjeto(payload);
+      const targetId = data?.targetId;
+      const signal = leerObjeto(data?.signal);
+      if (!roomId || typeof targetId !== "string" || targetId === socket.id || !signal) {
+        emitirError(socket, "INVALID_SIGNAL", "La señal no es válida.", roomId ?? undefined);
+        return;
+      }
+      const target = io.sockets.sockets.get(targetId);
+      const sala = vigilancia.obtener(roomId);
+      if (!sala || sala.cerrada || !presence.tieneConexion(roomId, socket.id, socket.data.uid) || !target || !presence.tieneConexion(roomId, target.id, target.data.uid)) {
+        emitirError(socket, "INVALID_SIGNAL_TARGET", "Los participantes deben estar en la misma sala.", roomId);
+        return;
+      }
+      const clavesPermitidas = signal.type === "candidate" ? ["type", "candidate", "sdpMid", "sdpMLineIndex", "usernameFragment"] : ["type", "sdp"];
+      const valida = Object.keys(signal).every((clave) => clavesPermitidas.includes(clave)) && ((signal.type === "offer" || signal.type === "answer")
+        ? typeof signal.sdp === "string" && signal.sdp.length > 0 && signal.sdp.length <= 65536
+        : signal.type === "candidate" && typeof signal.candidate === "string" && signal.candidate.length <= 4096 &&
+          (signal.sdpMid == null || (typeof signal.sdpMid === "string" && signal.sdpMid.length <= 256)) &&
+          (signal.sdpMLineIndex == null || (Number.isInteger(signal.sdpMLineIndex) && (signal.sdpMLineIndex as number) >= 0)) &&
+          (signal.usernameFragment == null || (typeof signal.usernameFragment === "string" && signal.usernameFragment.length <= 256)));
+      if (!valida || JSON.stringify(signal).length > 65536) {
+        emitirError(socket, "INVALID_SIGNAL", "La señal no es válida.", roomId);
+        return;
+      }
+      if (senalesPendientes >= 64) {
+        emitirError(socket, "TOO_MANY_PENDING_SIGNALS", "Espera a que terminen las señales pendientes.", roomId);
+        return;
+      }
+      const membresiaEmisor = presence.obtenerMembresia(roomId, socket.id, socket.data.uid);
+      const membresiaDestino = presence.obtenerMembresia(roomId, target.id, target.data.uid);
+      senalesPendientes++;
+      try {
+        await verificarSesionActual(socket, dependencies.verifyIdToken);
+      } catch (error) {
+        if (socket.connected && presence.obtenerMembresia(roomId, socket.id, socket.data.uid) === membresiaEmisor) emitirErrorSesion(socket, roomId, error);
+        return;
+      } finally {
+        senalesPendientes--;
+      }
+      if (!socket.connected || !target.connected || sala.cerrada || !membresiaEmisor || !membresiaDestino || presence.obtenerMembresia(roomId, socket.id, socket.data.uid) !== membresiaEmisor || presence.obtenerMembresia(roomId, target.id, target.data.uid) !== membresiaDestino) return;
+      target.emit("webrtc:signal", { roomId, fromId: socket.id, signal });
+    });
     socket.on("message:send", (payload) => {
       if (enviosPendientes >= MAX_ENVIOS_PENDIENTES) {
         emitirError(socket, "TOO_MANY_PENDING_MESSAGES", "Espera a que terminen tus envíos pendientes.", leerRoomId(payload) ?? undefined);
@@ -448,6 +501,13 @@ export function configurarSockets(
       enviosPendientes++;
       void enviarMensaje(socket, payload, dependencies, presence, io, vigilancia)
         .finally(() => { enviosPendientes--; });
+    });
+    socket.on("disconnecting", () => {
+      for (const canal of socket.rooms) {
+        if (!canal.startsWith("study-room:")) continue;
+        const roomId = canal.slice("study-room:".length);
+        if (presence.tieneConexion(roomId, socket.id, socket.data.uid)) socket.to(canal).emit("webrtc:peer-left", { roomId, socketId: socket.id });
+      }
     });
     socket.on("disconnect", () => {
       for (const admision of pendientes.values()) admision.cancelar();
