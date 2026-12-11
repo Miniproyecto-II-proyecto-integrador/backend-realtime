@@ -332,6 +332,7 @@ async function salirSala(
   presence: PresenceTracker,
   io: RealtimeServer,
   vigilancia: VigilanciaSalas,
+  pantallas: ScreenShareTracker,
 ): Promise<void> {
   const roomId = leerRoomId(payload);
   if (!roomId) {
@@ -369,6 +370,9 @@ async function salirSala(
       roomId,
       socketId: socket.id,
     });
+  // Si quien sale estaba presentando, la sala deja de ver su pantalla.
+  if (pantallas.detener(roomId, socket.id))
+    emitirEstadoPantalla(io, pantallas, roomId, "left");
   vigilancia.liberarSiVacia(roomId);
   socket.emit("room:left", { roomId });
   if (salida?.quedoOffline) {
@@ -508,6 +512,7 @@ export function configurarSockets(
     (roomId) => presence.tieneUsuarios(roomId),
     (roomId) => {
       const canal = canalSala(roomId);
+      pantallas.quitarSala(roomId);
       for (const socketId of presence.quitarSala(roomId)) {
         const socket = io.sockets.sockets.get(socketId);
         if (socket?.rooms.has(canal)) socket.emit("room:deleted", { roomId });
@@ -608,7 +613,7 @@ export function configurarSockets(
     socket.on("room:leave", (payload) => {
       const roomId = leerRoomId(payload);
       if (roomId) versionesEstado.delete(roomId);
-      void salirSala(socket, payload, presence, io, vigilancia);
+      void salirSala(socket, payload, presence, io, vigilancia, pantallas);
     });
     socket.on("media:state", async (payload, ack) => {
       const roomId = leerRoomId(payload);
@@ -987,6 +992,10 @@ export function configurarSockets(
     });
     socket.on("disconnect", () => {
       for (const admision of pendientes.values()) admision.cancelar();
+      // Limpieza automática: el presentador que pierde la conexión deja de presentar.
+      for (const roomId of pantallas.quitarSocket(socket.id)) {
+        emitirEstadoPantalla(io, pantallas, roomId, "disconnected");
+      }
       for (const salida of presence.quitarSocket(socket.id)) {
         vigilancia.liberarSiVacia(salida.roomId);
         io.to(canalSala(salida.roomId)).emit("presence:update", {
