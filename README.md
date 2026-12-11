@@ -280,6 +280,31 @@ Para intercambiar una señal, el cliente emite `webrtc:signal` con `{ roomId, ta
 
 Al salir o desconectarse, los demás reciben `webrtc:peer-left` con `{ roomId, socketId }` y deben cerrar esa conexión WebRTC. Si se elimina la sala, `room:deleted` exige cerrar todas las conexiones y pistas locales. Al reconectarse se debe ingresar de nuevo y crear nuevas conexiones: los identificadores de socket cambian. El cliente debe detener las pistas locales al salir.
 
+## Compartir pantalla (US-14)
+
+La pista de pantalla viaja por las mismas conexiones WebRTC: el cliente la obtiene con `getDisplayMedia()` y reemplaza su pista de video con `peer.replaceTrack(pistaCamara, pistaPantalla, stream)` (simple-peer), sin nueva negociación. Al terminar restaura la pista de la cámara. El servidor no toca los medios; Socket.IO solo coordina **quién presenta**, para que la interfaz y el lector de pantalla lo anuncien.
+
+Regla: una sola presentación por sala a la vez. El estado vive en memoria (igual que la presencia) y se identifica por socket.
+
+| Evento         | Dirección                      | Payload / respuesta                                                                                                                                                                                                                                                 | Errores                                                                                                                                                                                                                                                                          |
+| -------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `screen:start` | cliente → servidor             | `{ roomId }` con ack opcional. Emitir **después** de que `getDisplayMedia()` se resuelva; si el usuario cancela el selector no se emite nada.                                                                                                                       | ack `{ ok: false, code, message }` y `room:error`: `INVALID_ROOM_ID`, `NOT_IN_ROOM`, `SCREEN_ALREADY_SHARED`, `TOO_MANY_PENDING_SCREEN_REQUESTS`, `INVALID_TOKEN`, `AUTH_REQUIRED` o `AUTH_UNAVAILABLE`. Si falla, el cliente detiene la pista de pantalla y vuelve a la cámara. |
+| `screen:stop`  | cliente → servidor             | `{ roomId, reason?: "stopped" \| "lost" }` con ack opcional. `stopped` (predeterminado): botón «Dejar de compartir» o botón del navegador (evento `ended` de la pista). `lost`: la captura o la transmisión falló. Es idempotente y no vuelve a verificar el token. | `INVALID_SCREEN_STATE` o `NOT_IN_ROOM`.                                                                                                                                                                                                                                          |
+| `screen:state` | servidor → miembros de la sala | `{ roomId, presenter: { socketId, uid, displayName, avatar, startedAt } \| null, reason }`.                                                                                                                                                                         | No aplica.                                                                                                                                                                                                                                                                       |
+
+Valores de `reason` en `screen:state`:
+
+| `reason`       | Cuándo se emite                                                                | Uso sugerido en el cliente                     |
+| -------------- | ------------------------------------------------------------------------------ | ---------------------------------------------- |
+| `sync`         | Solo al socket que ingresa, justo después de `webrtc:peers` (llegada tardía).  | Pintar el estado inicial sin anunciarlo.       |
+| `started`      | Alguien empezó a presentar (también al propio presentador, como confirmación). | Anunciar «Alice está presentando su pantalla». |
+| `stopped`      | El presentador la detuvo.                                                      | Anunciar «Alice dejó de presentar».            |
+| `lost`         | El presentador informó que se perdió la transmisión.                           | Avisar que la presentación se interrumpió.     |
+| `left`         | El presentador salió de la sala.                                               | Quitar el indicador de presentación.           |
+| `disconnected` | El presentador perdió la conexión (limpieza automática).                       | Quitar el indicador y avisar.                  |
+
+Al eliminarse la sala, la presentación se borra junto con la presencia (`room:deleted`).
+
 Configura `WEBRTC_ICE_SERVERS` en Render como JSON, por ejemplo `[{"urls":"stun:servidor.example:3478"},{"urls":"turn:servidor.example:3478","username":"usuario","credential":"contraseña"}]`, sustituyendo los valores por los de un proveedor real. El valor predeterminado es `[]` y no garantiza conectividad entre redes. Las credenciales TURN se entregan a los clientes autenticados que ingresan a una sala: usa credenciales de corta duración emitidas por un proveedor si tu despliegue lo requiere y no reutilices secretos de administración. No se debe versionar el valor real. Las señales se verifican de nuevo con Firebase; el cliente debe tolerar que candidatos y descripciones lleguen en diferente orden, encolando candidatos hasta tener la descripción remota.
 
 ### Identidad del perfil en realtime

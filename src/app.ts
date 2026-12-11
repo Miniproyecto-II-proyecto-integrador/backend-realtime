@@ -7,6 +7,7 @@ import {
   InterServerEvents,
   ServerToClientEvents,
 } from "./types/events";
+import { ScreenShareTracker } from "./services/screen-share.service";
 
 export type RealtimeSocketServer = Server<
   ClientToServerEvents,
@@ -21,6 +22,7 @@ export function crearServidorRealtime(
   httpServer: HttpServer;
   io: RealtimeSocketServer;
   presence: PresenceTracker;
+  pantallas: ScreenShareTracker;
 } {
   const httpServer = createServer((request, response) => {
     if (request.method === "GET" && request.url === "/health") {
@@ -43,7 +45,8 @@ export function crearServidorRealtime(
     },
   });
   const presence = new PresenceTracker();
-  configurarSockets(io, dependencies, presence);
+  const pantallas = new ScreenShareTracker();
+  configurarSockets(io, dependencies, presence, pantallas);
 
-  return { httpServer, io, presence };
+  return { httpServer, io, presence, pantallas };
 }

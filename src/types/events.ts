@@ -66,7 +66,43 @@ export interface MediaStateCambio extends EstadoDispositivos {
   displayName: string;
 }
 
+/** Quien está compartiendo su pantalla en una sala (US-14). */
+export interface PresentadorPantalla {
+  socketId: string;
+  uid: string;
+  displayName: string;
+  avatar: string;
+  startedAt: string;
+}
+
+/**
+ * Motivo del último cambio de presentación:
+ * - sync: estado inicial que recibe quien entra (también si llega tarde).
+ * - started: alguien empezó a presentar.
+ * - stopped: el presentador la detuvo (botón de la app o del navegador).
+ * - lost: el cliente perdió la pista de pantalla (falla de captura o de transmisión).
+ * - left / disconnected: el presentador salió de la sala o perdió la conexión.
+ */
+export type MotivoPantalla =
+  | "sync"
+  | "started"
+  | "stopped"
+  | "lost"
+  | "left"
+  | "disconnected";
+
+export interface ScreenStatePayload {
+  roomId: string;
+  presenter: PresentadorPantalla | null;
+  reason: MotivoPantalla;
+}
+
 export interface ClientToServerEvents {
+  "screen:start": (payload: { roomId: string }, ack?: AckCallback) => void;
+  "screen:stop": (
+    payload: { roomId: string; reason?: "stopped" | "lost" },
+    ack?: AckCallback,
+  ) => void;
   "media:state": (
     payload: {
       roomId: string;
@@ -120,6 +156,7 @@ export interface ServerToClientEvents {
   "room:error": (payload: SalaErrorPayload) => void;
   "message:new": (payload: MensajeNuevoPayload) => void;
   "presence:update": (payload: PresenceUpdatePayload) => void;
+  "screen:state": (payload: ScreenStatePayload) => void;
 }
 
 export interface InterServerEvents {}

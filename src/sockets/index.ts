@@ -4,12 +4,14 @@ import {
   verificarSesionSocket,
 } from "../middlewares/socketAuth";
 import { PresenceTracker } from "../services/presence.service";
+import { ScreenShareTracker } from "../services/screen-share.service";
 import { SalaVigilada, VigilanciaSalas } from "../services/room-watch.service";
 import {
   ClientToServerEvents,
   InterServerEvents,
   ServerToClientEvents,
   AckCallback,
+  MotivoPantalla,
 } from "../types/events";
 import {
   EliminacionCuentaEnCursoError,
@@ -25,6 +27,7 @@ const MAX_MESSAGE_LENGTH = 2000;
 const MAX_ADMISIONES_PENDIENTES = 8;
 const MAX_ENVIOS_PENDIENTES = 8;
 const PLAZO_ADMISION_MS = 5_000;
+const MAX_PANTALLAS_PENDIENTES = 4;
 
 interface AdmisionPendiente {
   signal: AbortSignal;
@@ -122,6 +125,20 @@ function rechazar(
   responderAck(ack, { ok: false, code, message });
 }
 
+/** Difunde a toda la sala quién presenta ahora (o `null`) y por qué cambió. */
+function emitirEstadoPantalla(
+  io: RealtimeServer,
+  pantallas: ScreenShareTracker,
+  roomId: string,
+  reason: MotivoPantalla,
+): void {
+  io.to(canalSala(roomId)).emit("screen:state", {
+    roomId,
+    presenter: pantallas.obtener(roomId),
+    reason,
+  });
+}
+
 async function verificarSesionActual(
   socket: RealtimeSocket,
   verificarToken: RealtimeDependencies["verifyIdToken"],
@@ -153,6 +170,7 @@ async function ingresarSala(
   presence: PresenceTracker,
   vigilancia: VigilanciaSalas,
   admision: AdmisionPendiente,
+  pantallas: ScreenShareTracker,
 ): Promise<void> {
   try {
     await verificarSesionActual(socket, dependencies.verifyIdToken);
@@ -211,6 +229,11 @@ async function ingresarSala(
           .conexionesEnSala(roomId)
           .filter((peer) => peer.socketId !== socket.id),
       });
+      socket.emit("screen:state", {
+        roomId,
+        presenter: pantallas.obtener(roomId),
+        reason: "sync",
+      });
       socket.emit("room:joined", {
         roomId,
         roomName: room.nombre,
@@ -263,6 +286,11 @@ async function ingresarSala(
         .conexionesEnSala(roomId)
         .filter((peer) => peer.socketId !== socket.id),
     });
+    socket.emit("screen:state", {
+      roomId,
+      presenter: pantallas.obtener(roomId),
+      reason: "sync",
+    });
     socket.to(canal).emit("webrtc:peer-joined", {
       roomId,
       socketId: socket.id,
@@ -304,6 +332,7 @@ async function salirSala(
   presence: PresenceTracker,
   io: RealtimeServer,
   vigilancia: VigilanciaSalas,
+  pantallas: ScreenShareTracker,
 ): Promise<void> {
   const roomId = leerRoomId(payload);
   if (!roomId) {
@@ -341,6 +370,9 @@ async function salirSala(
       roomId,
       socketId: socket.id,
     });
+  // Si quien sale estaba presentando, la sala deja de ver su pantalla.
+  if (pantallas.detener(roomId, socket.id))
+    emitirEstadoPantalla(io, pantallas, roomId, "left");
   vigilancia.liberarSiVacia(roomId);
   socket.emit("room:left", { roomId });
   if (salida?.quedoOffline) {
@@ -473,12 +505,14 @@ export function configurarSockets(
   io: RealtimeServer,
   dependencies: RealtimeDependencies,
   presence: PresenceTracker,
+  pantallas: ScreenShareTracker = new ScreenShareTracker(),
 ): void {
   const vigilancia = new VigilanciaSalas(
     dependencies.watchRoom,
     (roomId) => presence.tieneUsuarios(roomId),
     (roomId) => {
       const canal = canalSala(roomId);
+      pantallas.quitarSala(roomId);
       for (const socketId of presence.quitarSala(roomId)) {
         const socket = io.sockets.sockets.get(socketId);
         if (socket?.rooms.has(canal)) socket.emit("room:deleted", { roomId });
@@ -496,6 +530,7 @@ export function configurarSockets(
     let enviosPendientes = 0;
     let senalesPendientes = 0;
     let estadosPendientes = 0;
+    let pantallasPendientes = 0;
     const versionesEstado = new Map<string, number>();
     socket.on("room:join", (payload) => {
       const roomId = leerRoomId(payload);
@@ -567,6 +602,7 @@ export function configurarSockets(
         presence,
         vigilancia,
         admision,
+        pantallas,
       ).finally(() => {
         // Si el adaptador seguía uniendo el socket al vencer el plazo, el
         // intento retiene su turno hasta que pueda revertir esa membresía.
@@ -577,7 +613,7 @@ export function configurarSockets(
     socket.on("room:leave", (payload) => {
       const roomId = leerRoomId(payload);
       if (roomId) versionesEstado.delete(roomId);
-      void salirSala(socket, payload, presence, io, vigilancia);
+      void salirSala(socket, payload, presence, io, vigilancia, pantallas);
     });
     socket.on("media:state", async (payload, ack) => {
       const roomId = leerRoomId(payload);
@@ -679,6 +715,138 @@ export function configurarSockets(
       });
       responderAck(ack, { ok: true });
     });
+    socket.on("screen:start", async (payload, ack) => {
+      const roomId = leerRoomId(payload);
+      if (!roomId) {
+        rechazar(socket, ack, "INVALID_ROOM_ID", "El ID de sala no es válido.");
+        return;
+      }
+      const sala = vigilancia.obtener(roomId);
+      const membresia = presence.obtenerMembresia(
+        roomId,
+        socket.id,
+        socket.data.uid,
+      );
+      if (!sala || sala.cerrada || !membresia) {
+        rechazar(
+          socket,
+          ack,
+          "NOT_IN_ROOM",
+          "Debes ingresar a la sala para compartir tu pantalla.",
+          roomId,
+        );
+        return;
+      }
+      const actual = pantallas.obtener(roomId);
+      if (actual && actual.socketId !== socket.id) {
+        rechazar(
+          socket,
+          ack,
+          "SCREEN_ALREADY_SHARED",
+          `${actual.displayName} ya está compartiendo su pantalla.`,
+          roomId,
+        );
+        return;
+      }
+      if (pantallasPendientes >= MAX_PANTALLAS_PENDIENTES) {
+        rechazar(
+          socket,
+          ack,
+          "TOO_MANY_PENDING_SCREEN_REQUESTS",
+          "Espera a que termine la solicitud anterior.",
+          roomId,
+        );
+        return;
+      }
+      pantallasPendientes++;
+      try {
+        await verificarSesionActual(socket, dependencies.verifyIdToken);
+      } catch (error) {
+        if (
+          socket.connected &&
+          presence.obtenerMembresia(roomId, socket.id, socket.data.uid) ===
+            membresia
+        ) {
+          emitirErrorSesion(socket, roomId, error);
+          const code =
+            error instanceof Error ? error.message : "AUTH_UNAVAILABLE";
+          responderAck(ack, {
+            ok: false,
+            code,
+            message: "No se pudo verificar tu sesión.",
+          });
+        }
+        return;
+      } finally {
+        pantallasPendientes--;
+      }
+      // La sesión se verificó de forma asíncrona: se revalida que siga en la misma sala.
+      if (
+        !socket.connected ||
+        sala.cerrada ||
+        presence.obtenerMembresia(roomId, socket.id, socket.data.uid) !==
+          membresia
+      ) {
+        responderAck(ack, {
+          ok: false,
+          code: "NOT_IN_ROOM",
+          message: "Ya no estás en la sala.",
+        });
+        return;
+      }
+      const conexion = presence.obtenerConexion(roomId, socket.id);
+      const resultado = pantallas.iniciar(roomId, {
+        socketId: socket.id,
+        uid: socket.data.uid,
+        displayName: conexion?.displayName ?? "Usuario",
+        avatar: conexion?.avatar ?? "",
+      });
+      if (!resultado.ok) {
+        rechazar(
+          socket,
+          ack,
+          "SCREEN_ALREADY_SHARED",
+          `${resultado.presentadorActual.displayName} ya está compartiendo su pantalla.`,
+          roomId,
+        );
+        return;
+      }
+      emitirEstadoPantalla(io, pantallas, roomId, "started");
+      responderAck(ack, { ok: true });
+    });
+    socket.on("screen:stop", (payload, ack) => {
+      const roomId = leerRoomId(payload);
+      const reason = leerObjeto(payload)?.reason ?? "stopped";
+      if (!roomId || (reason !== "stopped" && reason !== "lost")) {
+        rechazar(
+          socket,
+          ack,
+          "INVALID_SCREEN_STATE",
+          "La solicitud para dejar de compartir no es válida.",
+          roomId ?? undefined,
+        );
+        return;
+      }
+      // Detener no exige volver a verificar el token: solo reduce lo que se comparte.
+      if (!presence.tieneConexion(roomId, socket.id, socket.data.uid)) {
+        rechazar(
+          socket,
+          ack,
+          "NOT_IN_ROOM",
+          "Debes ingresar a la sala para dejar de compartir.",
+          roomId,
+        );
+        return;
+      }
+      if (!pantallas.detener(roomId, socket.id)) {
+        // Idempotente: si ya no presentaba (p. ej. doble clic), se confirma sin difundir.
+        responderAck(ack, { ok: true });
+        return;
+      }
+      emitirEstadoPantalla(io, pantallas, roomId, reason);
+      responderAck(ack, { ok: true });
+    });
+
     socket.on("webrtc:signal", async (payload) => {
       const roomId = leerRoomId(payload);
       const data = leerObjeto(payload);
@@ -824,6 +992,10 @@ export function configurarSockets(
     });
     socket.on("disconnect", () => {
       for (const admision of pendientes.values()) admision.cancelar();
+      // Limpieza automática: el presentador que pierde la conexión deja de presentar.
+      for (const roomId of pantallas.quitarSocket(socket.id)) {
+        emitirEstadoPantalla(io, pantallas, roomId, "disconnected");
+      }
       for (const salida of presence.quitarSocket(socket.id)) {
         vigilancia.liberarSiVacia(salida.roomId);
         io.to(canalSala(salida.roomId)).emit("presence:update", {
