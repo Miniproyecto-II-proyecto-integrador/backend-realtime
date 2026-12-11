@@ -405,6 +405,166 @@ describe("servidor realtime", () => {
     },
   );
 
+  function estadoPantalla(
+    cliente: Cliente,
+    reason: import("../types/events").MotivoPantalla,
+  ): Promise<import("../types/events").ScreenStatePayload> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`No llegó screen:state ${reason}`)),
+        1500,
+      );
+      const listener = (
+        payload: import("../types/events").ScreenStatePayload,
+      ) => {
+        if (payload.reason !== reason) return;
+        clearTimeout(timer);
+        cliente.off("screen:state", listener);
+        resolve(payload);
+      };
+      cliente.on("screen:state", listener);
+    });
+  }
+
+  it(
+    "comparte pantalla, confirma con ack y la detiene para toda la sala (US-14)",
+    { timeout: 5_000 },
+    async () => {
+      const harness = await nuevoHarness();
+      const alice = harness.connect("alice");
+      const bob = harness.connect("bob");
+      const guest = harness.connect("guest");
+      await Promise.all([alice, bob, guest].map(conectado));
+      await ingresar(alice, "room-a");
+      await ingresar(bob, "room-a");
+      await ingresar(guest, "room-b");
+      let filtraciones = 0;
+      guest.on("screen:state", () => filtraciones++);
+
+      const inicioBob = estadoPantalla(bob, "started");
+      const inicioAlice = estadoPantalla(alice, "started");
+      assert.deepEqual(
+        await alice
+          .timeout(2_000)
+          .emitWithAck("screen:start", { roomId: "room-a" }),
+        { ok: true },
+      );
+      const inicio = await inicioBob;
+      assert.equal(inicio.presenter?.socketId, alice.id);
+      assert.equal(inicio.presenter?.displayName, "Alice");
+      assert.ok(inicio.presenter?.startedAt);
+      assert.equal((await inicioAlice).presenter?.uid, "uid-alice");
+
+      const ocupado = await bob
+        .timeout(2_000)
+        .emitWithAck("screen:start", { roomId: "room-a" });
+      assert.equal(ocupado.ok, false);
+      assert.equal(
+        ocupado.ok === false && ocupado.code,
+        "SCREEN_ALREADY_SHARED",
+      );
+
+      const ajeno = await guest
+        .timeout(2_000)
+        .emitWithAck("screen:stop", { roomId: "room-a" });
+      assert.equal(ajeno.ok === false && ajeno.code, "NOT_IN_ROOM");
+
+      const fin = estadoPantalla(bob, "stopped");
+      assert.deepEqual(
+        await alice
+          .timeout(2_000)
+          .emitWithAck("screen:stop", { roomId: "room-a" }),
+        { ok: true },
+      );
+      assert.equal((await fin).presenter, null);
+      assert.deepEqual(
+        await alice
+          .timeout(2_000)
+          .emitWithAck("screen:stop", { roomId: "room-a" }),
+        { ok: true },
+      );
+      assert.equal(filtraciones, 0);
+    },
+  );
+
+  it(
+    "informa la presentación a quien llega tarde y avisa si se perdió (US-14)",
+    { timeout: 5_000 },
+    async () => {
+      const harness = await nuevoHarness();
+      const alice = harness.connect("alice");
+      const bob = harness.connect("bob");
+      await Promise.all([alice, bob].map(conectado));
+      const vacio = estadoPantalla(alice, "sync");
+      await ingresar(alice, "room-a");
+      assert.equal((await vacio).presenter, null);
+      await alice
+        .timeout(2_000)
+        .emitWithAck("screen:start", { roomId: "room-a" });
+      const tarde = estadoPantalla(bob, "sync");
+      await ingresar(bob, "room-a");
+      assert.equal((await tarde).presenter?.socketId, alice.id);
+      const perdida = estadoPantalla(bob, "lost");
+      await alice
+        .timeout(2_000)
+        .emitWithAck("screen:stop", { roomId: "room-a", reason: "lost" });
+      assert.equal((await perdida).presenter, null);
+      const invalido = await alice
+        .timeout(2_000)
+        .emitWithAck("screen:stop", { roomId: "room-a", reason: "x" } as never);
+      assert.equal(
+        invalido.ok === false && invalido.code,
+        "INVALID_SCREEN_STATE",
+      );
+    },
+  );
+
+  it(
+    "limpia la presentación cuando el presentador sale o se desconecta (US-14)",
+    { timeout: 5_000 },
+    async () => {
+      const harness = await nuevoHarness();
+      const alice = harness.connect("alice");
+      const bob = harness.connect("bob");
+      await Promise.all([alice, bob].map(conectado));
+      await ingresar(alice, "room-a");
+      await ingresar(bob, "room-a");
+      await alice
+        .timeout(2_000)
+        .emitWithAck("screen:start", { roomId: "room-a" });
+      const salida = estadoPantalla(bob, "left");
+      alice.emit("room:leave", { roomId: "room-a" });
+      assert.equal((await salida).presenter, null);
+
+      await bob
+        .timeout(2_000)
+        .emitWithAck("screen:start", { roomId: "room-a" });
+      await ingresar(alice, "room-a");
+      const desconexion = estadoPantalla(alice, "disconnected");
+      bob.disconnect();
+      assert.equal((await desconexion).presenter, null);
+      assert.equal(harness.app.pantallas.obtener("room-a"), null);
+    },
+  );
+
+  it(
+    "borra la presentación cuando se elimina la sala (US-14)",
+    { timeout: 5_000 },
+    async () => {
+      const harness = await nuevoHarness();
+      const alice = harness.connect("alice");
+      await conectado(alice);
+      await ingresar(alice, "room-a");
+      await alice
+        .timeout(2_000)
+        .emitWithAck("screen:start", { roomId: "room-a" });
+      const eliminada = salaEliminada(alice);
+      harness.cerrarSala("room-a");
+      await eliminada;
+      assert.equal(harness.app.pantallas.obtener("room-a"), null);
+    },
+  );
+
   it(
     "conserva el estado más reciente si Auth termina fuera de orden",
     { timeout: 5_000 },
