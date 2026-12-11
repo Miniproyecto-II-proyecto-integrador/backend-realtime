@@ -28,6 +28,7 @@ const MAX_ADMISIONES_PENDIENTES = 8;
 const MAX_ENVIOS_PENDIENTES = 8;
 const PLAZO_ADMISION_MS = 5_000;
 const MAX_PANTALLAS_PENDIENTES = 4;
+const MAX_SALAS_OBSERVADAS = 100;
 
 interface AdmisionPendiente {
   signal: AbortSignal;
@@ -96,6 +97,21 @@ function canalSala(roomId: string): string {
   return `study-room:${roomId}`;
 }
 
+function canalObservadoresPresencia(roomId: string): string {
+  return `study-room-presence:${roomId}`;
+}
+
+function emitirConteoPresencia(
+  io: RealtimeServer,
+  presence: PresenceTracker,
+  roomId: string,
+): void {
+  io.to(canalObservadoresPresencia(roomId)).emit("presence:count", {
+    roomId,
+    count: presence.usuariosEnSala(roomId).length,
+  });
+}
+
 function emitirError(
   socket: RealtimeSocket,
   code: string,
@@ -139,6 +155,19 @@ function emitirEstadoPantalla(
   });
 }
 
+function notificarPeerNoDisponible(
+  socket: RealtimeSocket,
+  roomId: string,
+  targetId: string,
+): void {
+  socket.emit("webrtc:peer-left", { roomId, socketId: targetId });
+  socket.emit("webrtc:signal-error", {
+    roomId,
+    targetId,
+    code: "PEER_LEFT",
+  });
+}
+
 async function verificarSesionActual(
   socket: RealtimeSocket,
   verificarToken: RealtimeDependencies["verifyIdToken"],
@@ -165,6 +194,7 @@ function emitirErrorSesion(
 
 async function ingresarSala(
   socket: RealtimeSocket,
+  io: RealtimeServer,
   roomId: string,
   dependencies: RealtimeDependencies,
   presence: PresenceTracker,
@@ -309,6 +339,7 @@ async function ingresarSala(
         ...identity,
         status: "online",
       });
+      emitirConteoPresencia(io, presence, roomId);
     }
   } catch (error) {
     if (admision.signal.aborted) return;
@@ -381,6 +412,7 @@ async function salirSala(
       ...salida.usuario,
       status: "offline",
     });
+    emitirConteoPresencia(io, presence, roomId);
   }
 }
 
@@ -507,13 +539,26 @@ export function configurarSockets(
   presence: PresenceTracker,
   pantallas: ScreenShareTracker = new ScreenShareTracker(),
 ): void {
+  const salasObservadasPorSocket = new Map<string, Set<string>>();
   const vigilancia = new VigilanciaSalas(
     dependencies.watchRoom,
     (roomId) => presence.tieneUsuarios(roomId),
     (roomId) => {
       const canal = canalSala(roomId);
       pantallas.quitarSala(roomId);
-      for (const socketId of presence.quitarSala(roomId)) {
+      const sockets = presence.quitarSala(roomId);
+      io.to(canalObservadoresPresencia(roomId)).emit("presence:count", {
+        roomId,
+        count: 0,
+      });
+      io.in(canalObservadoresPresencia(roomId)).socketsLeave(
+        canalObservadoresPresencia(roomId),
+      );
+      for (const [socketId, salas] of salasObservadasPorSocket) {
+        salas.delete(roomId);
+        if (salas.size === 0) salasObservadasPorSocket.delete(socketId);
+      }
+      for (const socketId of sockets) {
         const socket = io.sockets.sockets.get(socketId);
         if (socket?.rooms.has(canal)) socket.emit("room:deleted", { roomId });
       }
@@ -532,6 +577,117 @@ export function configurarSockets(
     let estadosPendientes = 0;
     let pantallasPendientes = 0;
     const versionesEstado = new Map<string, number>();
+    socket.on("presence:watch", async (payload, ack) => {
+      const roomIds = leerObjeto(payload)?.roomIds;
+      if (!Array.isArray(roomIds) || roomIds.length > MAX_SALAS_OBSERVADAS) {
+        responderAck(ack, {
+          ok: false,
+          code: "INVALID_ROOM_IDS",
+          message: "La lista de salas para observar no es válida.",
+        });
+        return;
+      }
+      const normalizadas = roomIds.map((roomId) =>
+        leerRoomId({ roomId }),
+      );
+      if (normalizadas.some((roomId) => roomId === null)) {
+        responderAck(ack, {
+          ok: false,
+          code: "INVALID_ROOM_IDS",
+          message: "La lista de salas para observar no es válida.",
+        });
+        return;
+      }
+      const salasSolicitadas = new Set(
+        normalizadas.filter((roomId): roomId is string => roomId !== null),
+      );
+
+      try {
+        await verificarSesionActual(socket, dependencies.verifyIdToken);
+      } catch (error) {
+        const code =
+          error instanceof Error ? error.message : "AUTH_UNAVAILABLE";
+        responderAck(ack, {
+          ok: false,
+          code,
+          message:
+            code === "AUTH_UNAVAILABLE"
+              ? "No se pudo verificar tu sesión."
+              : "Tu sesión no es válida.",
+        });
+        return;
+      }
+      if (!socket.connected) return;
+
+      try {
+        for (const roomId of salasSolicitadas) {
+          const room = await dependencies.getRoom(roomId);
+          if (!room || room.ownerUid !== socket.data.uid) {
+            responderAck(ack, {
+              ok: false,
+              code: "ROOM_NOT_FOUND",
+              message: "No se encontró una sala propia para observar.",
+            });
+            return;
+          }
+        }
+      } catch (error) {
+        console.error("[Socket.IO] no se pudo validar salas observadas:", error);
+        responderAck(ack, {
+          ok: false,
+          code: "PRESENCE_UNAVAILABLE",
+          message: "No se pudo consultar la presencia de las salas.",
+        });
+        return;
+      }
+      if (!socket.connected) return;
+
+      const anteriores = salasObservadasPorSocket.get(socket.id) ?? new Set();
+      const agregadas = [...salasSolicitadas].filter(
+        (roomId) => !anteriores.has(roomId),
+      );
+      try {
+        await Promise.all(
+          agregadas.map((roomId) =>
+            socket.join(canalObservadoresPresencia(roomId)),
+          ),
+        );
+      } catch (error) {
+        await Promise.all(
+          agregadas.map((roomId) =>
+            socket.leave(canalObservadoresPresencia(roomId)),
+          ),
+        );
+        console.error("[Socket.IO] no se pudieron observar salas:", error);
+        responderAck(ack, {
+          ok: false,
+          code: "PRESENCE_UNAVAILABLE",
+          message: "No se pudo suscribir a los cambios de presencia.",
+        });
+        return;
+      }
+
+      await Promise.all(
+        [...anteriores]
+          .filter((roomId) => !salasSolicitadas.has(roomId))
+          .map((roomId) =>
+            socket.leave(canalObservadoresPresencia(roomId)),
+          ),
+      );
+      if (salasSolicitadas.size > 0) {
+        salasObservadasPorSocket.set(socket.id, salasSolicitadas);
+      } else {
+        salasObservadasPorSocket.delete(socket.id);
+      }
+
+      for (const roomId of salasSolicitadas) {
+        socket.emit("presence:count", {
+          roomId,
+          count: presence.usuariosEnSala(roomId).length,
+        });
+      }
+      responderAck(ack, { ok: true });
+    });
     socket.on("room:join", (payload) => {
       const roomId = leerRoomId(payload);
       if (!roomId) {
@@ -597,6 +753,7 @@ export function configurarSockets(
       pendientes.set(roomId, admision);
       void ingresarSala(
         socket,
+        io,
         roomId,
         dependencies,
         presence,
@@ -871,16 +1028,21 @@ export function configurarSockets(
       if (
         !sala ||
         sala.cerrada ||
-        !presence.tieneConexion(roomId, socket.id, socket.data.uid) ||
-        !target ||
-        !presence.tieneConexion(roomId, target.id, target.data.uid)
+        !presence.tieneConexion(roomId, socket.id, socket.data.uid)
       ) {
         emitirError(
           socket,
-          "INVALID_SIGNAL_TARGET",
-          "Los participantes deben estar en la misma sala.",
+          "NOT_IN_ROOM",
+          "Debes ingresar a la sala para enviar señales WebRTC.",
           roomId,
         );
+        return;
+      }
+      if (
+        !target ||
+        !presence.tieneConexion(roomId, target.id, target.data.uid)
+      ) {
+        notificarPeerNoDisponible(socket, roomId, targetId);
         return;
       }
       const clavesPermitidas =
@@ -946,16 +1108,21 @@ export function configurarSockets(
       }
       if (
         !socket.connected ||
-        !target.connected ||
         sala.cerrada ||
         !membresiaEmisor ||
-        !membresiaDestino ||
         presence.obtenerMembresia(roomId, socket.id, socket.data.uid) !==
-          membresiaEmisor ||
-        presence.obtenerMembresia(roomId, target.id, target.data.uid) !==
-          membresiaDestino
+          membresiaEmisor
       )
         return;
+      if (
+        !target.connected ||
+        !membresiaDestino ||
+        presence.obtenerMembresia(roomId, target.id, target.data.uid) !==
+          membresiaDestino
+      ) {
+        notificarPeerNoDisponible(socket, roomId, targetId);
+        return;
+      }
       target.emit("webrtc:signal", { roomId, fromId: socket.id, signal });
     });
     socket.on("message:send", (payload) => {
@@ -1003,7 +1170,9 @@ export function configurarSockets(
           ...salida.usuario,
           status: "offline",
         });
+        emitirConteoPresencia(io, presence, salida.roomId);
       }
+      salasObservadasPorSocket.delete(socket.id);
     });
   });
 }

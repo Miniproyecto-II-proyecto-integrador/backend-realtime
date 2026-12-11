@@ -39,6 +39,17 @@ export interface PresenceUpdatePayload {
   status: "online" | "offline";
 }
 
+export interface PresenceCountPayload {
+  roomId: string;
+  count: number;
+}
+
+export interface WebRTCSignalErrorPayload {
+  roomId: string;
+  targetId: string;
+  code: "PEER_LEFT";
+}
+
 export interface EstadoDispositivos {
   cameraEnabled: boolean | null;
   microphoneEnabled: boolean | null;
@@ -103,6 +114,10 @@ export interface ClientToServerEvents {
     payload: { roomId: string; reason?: "stopped" | "lost" },
     ack?: AckCallback,
   ) => void;
+  "presence:watch": (
+    payload: { roomIds: string[] },
+    ack?: AckCallback,
+  ) => void;
   "media:state": (
     payload: {
       roomId: string;
@@ -149,6 +164,7 @@ export interface ServerToClientEvents {
     fromId: string;
     signal: unknown;
   }) => void;
+  "webrtc:signal-error": (payload: WebRTCSignalErrorPayload) => void;
   "room:joined": (payload: SalaUnidaPayload) => void;
   "room:updated": (payload: SalaActualizadaPayload) => void;
   "room:left": (payload: { roomId: string }) => void;
@@ -156,6 +172,7 @@ export interface ServerToClientEvents {
   "room:error": (payload: SalaErrorPayload) => void;
   "message:new": (payload: MensajeNuevoPayload) => void;
   "presence:update": (payload: PresenceUpdatePayload) => void;
+  "presence:count": (payload: PresenceCountPayload) => void;
   "screen:state": (payload: ScreenStatePayload) => void;
 }
 
