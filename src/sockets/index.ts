@@ -4,6 +4,7 @@ import {
   verificarSesionSocket,
 } from "../middlewares/socketAuth";
 import { PresenceTracker } from "../services/presence.service";
+import { ScreenShareTracker } from "../services/screen-share.service";
 import { SalaVigilada, VigilanciaSalas } from "../services/room-watch.service";
 import {
   ClientToServerEvents,
@@ -473,6 +474,7 @@ export function configurarSockets(
   io: RealtimeServer,
   dependencies: RealtimeDependencies,
   presence: PresenceTracker,
+  pantallas: ScreenShareTracker = new ScreenShareTracker(),
 ): void {
   const vigilancia = new VigilanciaSalas(
     dependencies.watchRoom,
