@@ -10,6 +10,7 @@ import { PresenceTracker } from "../services/presence.service";
 import {
   ClientToServerEvents,
   MensajeNuevoPayload,
+  PresenceCountPayload,
   PresenceUpdatePayload,
   SalaActualizadaPayload,
   SalaErrorPayload,
@@ -79,6 +80,8 @@ async function crearHarness(
         alice2: { uid: "uid-alice", name: "Alice" },
         bob: { uid: "uid-bob", name: "Bob" },
         guest: { uid: "uid-guest", name: "Guest" },
+        "owner-a": { uid: "owner-a", name: "Owner A" },
+        "owner-b": { uid: "owner-b", name: "Owner B" },
       };
       const user = users[token];
       if (user) return user;
@@ -294,6 +297,49 @@ describe("servidor realtime", () => {
   );
 
   it(
+    "envía conteo cero y limpia la suscripción al eliminar una sala",
+    { timeout: 5_000 },
+    async () => {
+      const harness = await nuevoHarness();
+      const owner = harness.connect("owner-a");
+      const alice = harness.connect("alice");
+      await Promise.all([owner, alice].map(conectado));
+
+      const inicial = new Promise<PresenceCountPayload>((resolve) =>
+        owner.once("presence:count", resolve),
+      );
+      await owner
+        .timeout(2_000)
+        .emitWithAck("presence:watch", { roomIds: ["room-a"] });
+      await inicial;
+      const conteoAlice = new Promise<PresenceCountPayload>((resolve) =>
+        owner.once("presence:count", resolve),
+      );
+      await ingresar(alice, "room-a");
+      assert.deepEqual(await conteoAlice, { roomId: "room-a", count: 1 });
+
+      const conteoCero = new Promise<PresenceCountPayload>((resolve) =>
+        owner.once("presence:count", resolve),
+      );
+      const eliminada = salaEliminada(alice);
+      harness.cerrarSala("room-a");
+
+      assert.deepEqual(await conteoCero, { roomId: "room-a", count: 0 });
+      assert.equal((await eliminada).roomId, "room-a");
+      assert.deepEqual(
+        await owner
+          .timeout(2_000)
+          .emitWithAck("presence:watch", { roomIds: ["room-a"] }),
+        {
+          ok: false,
+          code: "ROOM_NOT_FOUND",
+          message: "No se encontró una sala propia para observar.",
+        },
+      );
+    },
+  );
+
+  it(
     "sincroniza los estados de dispositivos y los entrega a quien entra después",
     { timeout: 5_000 },
     async () => {
@@ -355,6 +401,82 @@ describe("servidor realtime", () => {
       >((resolve) => alice.once("webrtc:peers", ({ peers }) => resolve(peers)));
       await ingresar(alice, "room-a");
       assert.equal((await listadoNuevo)[0].cameraEnabled, null);
+    },
+  );
+
+  it(
+    "sincroniza conteos únicos al anfitrión sin agregarlo como participante",
+    { timeout: 5_000 },
+    async () => {
+      const harness = await nuevoHarness();
+      const owner = harness.connect("owner-a");
+      const alice = harness.connect("alice");
+      const alice2 = harness.connect("alice2");
+      const bob = harness.connect("bob");
+      const guest = harness.connect("guest");
+      await Promise.all([owner, alice, alice2, bob, guest].map(conectado));
+
+      const conteos: PresenceCountPayload[] = [];
+      owner.on("presence:count", (payload) => conteos.push(payload));
+      const suscripcion = await owner
+        .timeout(2_000)
+        .emitWithAck("presence:watch", { roomIds: ["room-a"] });
+      assert.deepEqual(suscripcion, { ok: true });
+      await esperar(10);
+      assert.deepEqual(conteos, [{ roomId: "room-a", count: 0 }]);
+
+      const noEsPropietario = await guest
+        .timeout(2_000)
+        .emitWithAck("presence:watch", { roomIds: ["room-a"] });
+      assert.equal(noEsPropietario.ok, false);
+      assert.equal(
+        noEsPropietario.ok === false && noEsPropietario.code,
+        "ROOM_NOT_FOUND",
+      );
+
+      const paresAlice = new Promise<
+        import("../types/events").ParticipanteConexion[]
+      >((resolve) => alice.once("webrtc:peers", ({ peers }) => resolve(peers)));
+      const aliceOnline = new Promise<PresenceCountPayload>((resolve) =>
+        owner.once("presence:count", resolve),
+      );
+      await ingresar(alice, "room-a");
+      assert.deepEqual(await paresAlice, []);
+      assert.deepEqual(await aliceOnline, { roomId: "room-a", count: 1 });
+
+      await ingresar(alice2, "room-a");
+      await esperar(20);
+      assert.equal(conteos.length, 2);
+
+      const bobOnline = new Promise<PresenceCountPayload>((resolve) =>
+        owner.once("presence:count", resolve),
+      );
+      await ingresar(bob, "room-a");
+      assert.deepEqual(await bobOnline, { roomId: "room-a", count: 2 });
+
+      const salidaAlice = new Promise<void>((resolve) =>
+        alice.once("room:left", () => resolve()),
+      );
+      alice.emit("room:leave", { roomId: "room-a" });
+      await salidaAlice;
+      await esperar(20);
+      assert.equal(conteos.length, 3);
+
+      const aliceOffline = new Promise<PresenceCountPayload>((resolve) =>
+        owner.once("presence:count", resolve),
+      );
+      const salidaAlice2 = new Promise<void>((resolve) =>
+        alice2.once("room:left", () => resolve()),
+      );
+      alice2.emit("room:leave", { roomId: "room-a" });
+      await salidaAlice2;
+      assert.deepEqual(await aliceOffline, { roomId: "room-a", count: 1 });
+
+      const bobOffline = new Promise<PresenceCountPayload>((resolve) =>
+        owner.once("presence:count", resolve),
+      );
+      bob.disconnect();
+      assert.deepEqual(await bobOffline, { roomId: "room-a", count: 0 });
     },
   );
 
@@ -635,14 +757,32 @@ describe("servidor realtime", () => {
         fromId: alice.id,
         signal: { type: "offer", sdp: "oferta" },
       });
-      const error = await errorDeSala(alice, () =>
-        alice.emit("webrtc:signal", {
-          roomId: "room-a",
-          targetId: invitado.id!,
-          signal: { type: "candidate", candidate: "x" },
-        }),
-      );
-      assert.equal(error.code, "INVALID_SIGNAL_TARGET");
+      const errorPar = new Promise<{
+        roomId: string;
+        targetId: string;
+        code: "PEER_LEFT";
+      }>((resolve) => alice.once("webrtc:signal-error", resolve));
+      const peerNoDisponible = new Promise<{
+        roomId: string;
+        socketId: string;
+      }>((resolve) => alice.once("webrtc:peer-left", resolve));
+      let erroresGenerales = 0;
+      alice.on("room:error", () => erroresGenerales++);
+      alice.emit("webrtc:signal", {
+        roomId: "room-a",
+        targetId: invitado.id!,
+        signal: { type: "candidate", candidate: "x" },
+      });
+      assert.deepEqual(await errorPar, {
+        roomId: "room-a",
+        targetId: invitado.id,
+        code: "PEER_LEFT",
+      });
+      assert.deepEqual(await peerNoDisponible, {
+        roomId: "room-a",
+        socketId: invitado.id,
+      });
+      assert.equal(erroresGenerales, 0);
       const salida = new Promise<{ socketId: string }>((resolve) =>
         alice.once("webrtc:peer-left", resolve),
       );
@@ -719,7 +859,7 @@ describe("servidor realtime", () => {
           signal: { type: "candidate", candidate: "x" },
         }),
       );
-      assert.equal(error.code, "INVALID_SIGNAL_TARGET");
+      assert.equal(error.code, "NOT_IN_ROOM");
     },
   );
 
