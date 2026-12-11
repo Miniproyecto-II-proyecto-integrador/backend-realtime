@@ -1,4 +1,8 @@
-import { EstadoDispositivos, ParticipanteConexion, UsuarioPresente } from "../types/events";
+import {
+  EstadoDispositivos,
+  ParticipanteConexion,
+  UsuarioPresente,
+} from "../types/events";
 
 interface UsuarioConexiones {
   usuario: UsuarioPresente;
@@ -16,13 +20,12 @@ export class PresenceTracker {
     Map<string, UsuarioConexiones>
   >();
   private readonly salasPorSocket = new Map<string, Set<string>>();
-  private readonly estadosPorSala = new Map<string, Map<string, EstadoDispositivos>>();
+  private readonly estadosPorSala = new Map<
+    string,
+    Map<string, EstadoDispositivos>
+  >();
 
-  agregar(
-    roomId: string,
-    socketId: string,
-    usuario: UsuarioPresente,
-  ): boolean {
+  agregar(roomId: string, socketId: string, usuario: UsuarioPresente): boolean {
     let usuarios = this.usuariosPorSala.get(roomId);
     if (!usuarios) {
       usuarios = new Map();
@@ -38,8 +41,11 @@ export class PresenceTracker {
     if (conexiones.membresias.has(socketId)) return false;
     conexiones.usuario = usuario;
     conexiones.membresias.set(socketId, Symbol());
-    if (!this.estadosPorSala.has(roomId)) this.estadosPorSala.set(roomId, new Map());
-    this.estadosPorSala.get(roomId)!.set(socketId, { cameraEnabled: null, microphoneEnabled: null });
+    if (!this.estadosPorSala.has(roomId))
+      this.estadosPorSala.set(roomId, new Map());
+    this.estadosPorSala
+      .get(roomId)!
+      .set(socketId, { cameraEnabled: null, microphoneEnabled: null });
 
     let salas = this.salasPorSocket.get(socketId);
     if (!salas) {
@@ -63,7 +69,8 @@ export class PresenceTracker {
     if (!entrada) return null;
     entrada.membresias.delete(socketId);
     this.estadosPorSala.get(roomId)?.delete(socketId);
-    if (this.estadosPorSala.get(roomId)?.size === 0) this.estadosPorSala.delete(roomId);
+    if (this.estadosPorSala.get(roomId)?.size === 0)
+      this.estadosPorSala.delete(roomId);
     this.salasPorSocket.get(socketId)?.delete(roomId);
     if (this.salasPorSocket.get(socketId)?.size === 0) {
       this.salasPorSocket.delete(socketId);
@@ -92,7 +99,8 @@ export class PresenceTracker {
 
   quitarSala(roomId: string): string[] {
     const sockets: string[] = [];
-    for (const { membresias } of this.usuariosPorSala.get(roomId)?.values() ?? []) {
+    for (const { membresias } of this.usuariosPorSala.get(roomId)?.values() ??
+      []) {
       for (const socketId of membresias.keys()) {
         sockets.push(socketId);
         const salas = this.salasPorSocket.get(socketId);
@@ -109,7 +117,11 @@ export class PresenceTracker {
     return this.usuariosPorSala.has(roomId);
   }
 
-  obtenerMembresia(roomId: string, socketId: string, uid: string): symbol | undefined {
+  obtenerMembresia(
+    roomId: string,
+    socketId: string,
+    uid: string,
+  ): symbol | undefined {
     return this.usuariosPorSala.get(roomId)?.get(uid)?.membresias.get(socketId);
   }
 
@@ -123,13 +135,37 @@ export class PresenceTracker {
     );
   }
 
-  actualizarEstado(roomId: string, socketId: string, estado: EstadoDispositivos): void {
+  actualizarEstado(
+    roomId: string,
+    socketId: string,
+    estado: EstadoDispositivos,
+  ): void {
     this.estadosPorSala.get(roomId)?.set(socketId, estado);
   }
 
+  /** Devuelve la identidad y el estado de dispositivos de un socket dentro de una sala. */
+  obtenerConexion(
+    roomId: string,
+    socketId: string,
+  ): ParticipanteConexion | null {
+    return (
+      this.conexionesEnSala(roomId).find(
+        (conexion) => conexion.socketId === socketId,
+      ) ?? null
+    );
+  }
+
   conexionesEnSala(roomId: string): ParticipanteConexion[] {
-    return [...(this.usuariosPorSala.get(roomId)?.values() ?? [])].flatMap(({ usuario, membresias }) =>
-      [...membresias.keys()].map((socketId) => ({ socketId, ...usuario, ...(this.estadosPorSala.get(roomId)?.get(socketId) ?? { cameraEnabled: null, microphoneEnabled: null }) })),
+    return [...(this.usuariosPorSala.get(roomId)?.values() ?? [])].flatMap(
+      ({ usuario, membresias }) =>
+        [...membresias.keys()].map((socketId) => ({
+          socketId,
+          ...usuario,
+          ...(this.estadosPorSala.get(roomId)?.get(socketId) ?? {
+            cameraEnabled: null,
+            microphoneEnabled: null,
+          }),
+        })),
     );
   }
 }
