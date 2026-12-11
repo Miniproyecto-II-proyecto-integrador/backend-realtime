@@ -359,6 +359,53 @@ describe("servidor realtime", () => {
   );
 
   it(
+    "confirma media:state con ack y lo rechaza fuera de la sala (US-13)",
+    { timeout: 5_000 },
+    async () => {
+      const harness = await nuevoHarness();
+      const alice = harness.connect("alice");
+      const bob = harness.connect("bob");
+      await Promise.all([alice, bob].map(conectado));
+      await ingresar(alice, "room-a");
+      await ingresar(bob, "room-a");
+
+      // Caso éxito: el emisor recibe { ok: true } y los demás ven quién hizo el cambio
+      const anunciado = new Promise<import("../types/events").MediaStateCambio>(
+        (resolve) => bob.once("media:state", resolve),
+      );
+      const ack = await alice.timeout(2_000).emitWithAck("media:state", {
+        roomId: "room-a",
+        cameraEnabled: false,
+        microphoneEnabled: false,
+      });
+      assert.deepEqual(ack, { ok: true });
+      const cambio = await anunciado;
+      assert.equal(cambio.displayName, "Alice");
+      assert.equal(cambio.microphoneEnabled, false);
+
+      // Caso error: sala a la que no ingresó → ack con ok: false
+      const rechazo = await alice.timeout(2_000).emitWithAck("media:state", {
+        roomId: "room-b",
+        cameraEnabled: true,
+        microphoneEnabled: true,
+      });
+      assert.deepEqual(rechazo, {
+        ok: false,
+        code: "NOT_IN_ROOM",
+        message: "Debes ingresar a la sala para actualizar tus dispositivos.",
+      });
+
+      // Caso error: payload inválido → ack con ok: false
+      const invalido = await alice.timeout(2_000).emitWithAck("media:state", {
+        roomId: "room-a",
+        cameraEnabled: "si",
+        microphoneEnabled: true,
+      } as never);
+      assert.equal(invalido.ok, false);
+    },
+  );
+
+  it(
     "conserva el estado más reciente si Auth termina fuera de orden",
     { timeout: 5_000 },
     async () => {
