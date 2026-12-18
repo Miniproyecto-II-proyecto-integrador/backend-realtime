@@ -8,6 +8,7 @@ import { crearServidorRealtime } from "../app";
 import { verificarTokenFirebase } from "../middlewares/socketAuth";
 import { PresenceTracker } from "../services/presence.service";
 import {
+  AvatarUpdatedPayload,
   ClientToServerEvents,
   MensajeNuevoPayload,
   PresenceCountPayload,
@@ -106,6 +107,9 @@ async function crearHarness(
           )[uid] ?? "Usuario",
         avatar: "avatar-1",
       };
+    },
+    async getAvatar() {
+      return "avatar-1";
     },
     async getRoom(roomId) {
       return cerradas.has(roomId)
@@ -524,6 +528,203 @@ describe("servidor realtime", () => {
         microphoneEnabled: true,
       } as never);
       assert.equal(invalido.ok, false);
+    },
+  );
+
+  it(
+    "difunde solo el avatar persistido a las salas donde el usuario está presente",
+    { timeout: 5_000 },
+    async () => {
+      let avatarAlice = "avatar-1";
+      const harness = await crearHarness({
+        getProfile: async (uid) => ({
+          username: uid === "uid-alice" ? "Alice" : "Usuario",
+          avatar: uid === "uid-alice" ? avatarAlice : "avatar-1",
+        }),
+        getAvatar: async (uid) =>
+          uid === "uid-alice" ? avatarAlice : "avatar-1",
+      });
+      harnesses.add(harness);
+      const alice = harness.connect("alice");
+      const bob = harness.connect("bob");
+      const guest = harness.connect("guest");
+      await Promise.all([alice, bob, guest].map(conectado));
+      await ingresar(alice, "room-a");
+      await ingresar(bob, "room-a");
+      await ingresar(guest, "room-b");
+
+      let filtraciones = 0;
+      let actualizacionesBob = 0;
+      guest.on("avatar:updated", () => filtraciones++);
+      bob.on("avatar:updated", () => actualizacionesBob++);
+      const ajeno = await alice.timeout(2_000).emitWithAck("avatar:update", {
+        uid: "uid-bob",
+        avatar: "avatar-2",
+      });
+      assert.equal(ajeno.ok, false);
+      assert.equal(ajeno.ok === false && ajeno.code, "UID_MISMATCH");
+
+      const demasiadoLargo = await alice
+        .timeout(2_000)
+        .emitWithAck("avatar:update", { avatar: "a".repeat(2049) });
+      assert.deepEqual(demasiadoLargo, {
+        ok: false,
+        code: "INVALID_AVATAR",
+        message: "El avatar no es válido.",
+      });
+
+      const noPersistido = await alice.timeout(2_000).emitWithAck(
+        "avatar:update",
+        { uid: "uid-alice", avatar: "avatar-2" },
+      );
+      assert.equal(noPersistido.ok, false);
+      assert.equal(
+        noPersistido.ok === false && noPersistido.code,
+        "AVATAR_NOT_PERSISTED",
+      );
+      await esperar(20);
+      assert.equal(actualizacionesBob, 0);
+
+      avatarAlice = "https://storage.example/avatars/alice.png";
+      const anunciado = new Promise<AvatarUpdatedPayload>((resolve) =>
+        bob.once("avatar:updated", resolve),
+      );
+      assert.deepEqual(
+        await alice
+          .timeout(2_000)
+          .emitWithAck("avatar:update", {
+            avatar: avatarAlice,
+          }),
+        { ok: true },
+      );
+      assert.deepEqual(await anunciado, {
+        uid: "uid-alice",
+        avatar: avatarAlice,
+      });
+      assert.equal(actualizacionesBob, 1);
+      await esperar(20);
+      assert.equal(filtraciones, 0);
+
+      const desconectado = presencia(bob, "uid-alice", "offline");
+      const salida = new Promise<void>((resolve) =>
+        alice.once("room:left", () => resolve()),
+      );
+      alice.emit("room:leave", { roomId: "room-a" });
+      await salida;
+      assert.equal((await desconectado).status, "offline");
+
+      const alice2 = harness.connect("alice2");
+      await conectado(alice2);
+      const reconectado = presencia(bob, "uid-alice", "online");
+      const parNuevo = new Promise<
+        import("../types/events").ParticipanteConexion & { roomId: string }
+      >((resolve) => bob.once("webrtc:peer-joined", resolve));
+      const salaUnidaAlice2 = await ingresar(alice2, "room-a");
+      assert.equal(
+        salaUnidaAlice2.onlineUsers.find(({ uid }) => uid === "uid-alice")
+          ?.avatar,
+        avatarAlice,
+      );
+      assert.equal((await reconectado).avatar, avatarAlice);
+      assert.equal((await parNuevo).avatar, avatarAlice);
+
+      const salidaBob = new Promise<void>((resolve) =>
+        bob.once("room:left", () => resolve()),
+      );
+      bob.emit("room:leave", { roomId: "room-a" });
+      await salidaBob;
+      const peers = new Promise<
+        import("../types/events").ParticipanteConexion[]
+      >((resolve) => bob.once("webrtc:peers", ({ peers }) => resolve(peers)));
+      const salaUnidaBob = await ingresar(bob, "room-a");
+      assert.equal((await peers)[0].avatar, avatarAlice);
+      assert.equal(
+        salaUnidaBob.onlineUsers.find(({ uid }) => uid === "uid-alice")?.avatar,
+        avatarAlice,
+      );
+    },
+  );
+
+  it(
+    "responde error y no difunde si no puede consultar el avatar persistido",
+    { timeout: 5_000 },
+    async () => {
+      const harness = await crearHarness({
+        async getAvatar() {
+          throw new Error("Firestore unavailable");
+        },
+      });
+      harnesses.add(harness);
+      const alice = harness.connect("alice");
+      const bob = harness.connect("bob");
+      await Promise.all([alice, bob].map(conectado));
+      await ingresar(alice, "room-a");
+      await ingresar(bob, "room-a");
+
+      let difundido = false;
+      bob.on("avatar:updated", () => {
+        difundido = true;
+      });
+      assert.deepEqual(
+        await alice.timeout(2_000).emitWithAck("avatar:update", {
+          avatar: "avatar-1",
+        }),
+        {
+          ok: false,
+          code: "AVATAR_LOOKUP_FAILED",
+          message: "No se pudo consultar el avatar guardado.",
+        },
+      );
+      await esperar(20);
+      assert.equal(difundido, false);
+    },
+  );
+
+  it(
+    "revalida el token Firebase antes de aceptar avatar:update",
+    { timeout: 5_000 },
+    async () => {
+      let revocado = false;
+      const harness = await crearHarness({
+        async verifyIdToken(token) {
+          if (token === "alice" && revocado) {
+            throw Object.assign(new Error("revoked"), {
+              code: "auth/id-token-revoked",
+            });
+          }
+          const users: Record<string, { uid: string; name: string }> = {
+            alice: { uid: "uid-alice", name: "Alice" },
+            bob: { uid: "uid-bob", name: "Bob" },
+          };
+          const user = users[token];
+          if (user) return user;
+          throw Object.assign(new Error("invalid token"), {
+            code: "auth/invalid-id-token",
+          });
+        },
+      });
+      harnesses.add(harness);
+      const alice = harness.connect("alice");
+      const bob = harness.connect("bob");
+      await Promise.all([alice, bob].map(conectado));
+      await ingresar(alice, "room-a");
+      await ingresar(bob, "room-a");
+
+      let recibido = false;
+      bob.on("avatar:updated", () => {
+        recibido = true;
+      });
+      revocado = true;
+      const respuesta = await alice.timeout(2_000).emitWithAck("avatar:update", {
+        avatar: "avatar-1",
+      });
+      assert.deepEqual(respuesta, {
+        ok: false,
+        code: "INVALID_TOKEN",
+        message: "Tu sesión no es válida.",
+      });
+      await esperar(20);
+      assert.equal(recibido, false);
     },
   );
 
