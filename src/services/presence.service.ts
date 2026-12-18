@@ -135,6 +135,17 @@ export class PresenceTracker {
     );
   }
 
+  actualizarAvatar(uid: string, avatar: string): string[] {
+    const salasActualizadas: string[] = [];
+    for (const [roomId, usuarios] of this.usuariosPorSala) {
+      const conexiones = usuarios.get(uid);
+      if (!conexiones || conexiones.membresias.size === 0) continue;
+      conexiones.usuario = { ...conexiones.usuario, avatar };
+      salasActualizadas.push(roomId);
+    }
+    return salasActualizadas;
+  }
+
   actualizarEstado(
     roomId: string,
     socketId: string,

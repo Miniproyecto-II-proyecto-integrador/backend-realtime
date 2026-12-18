@@ -31,6 +31,16 @@ export interface MensajeNuevoPayload {
   createdAt: string;
 }
 
+export interface AvatarUpdatedPayload {
+  uid: string;
+  avatar: string;
+}
+
+export interface AvatarUpdatePayload {
+  avatar: string;
+  uid?: string;
+}
+
 export interface PresenceUpdatePayload {
   roomId: string;
   uid: string;
@@ -142,6 +152,10 @@ export interface ClientToServerEvents {
   "room:join": (payload: { roomId: string }) => void;
   "room:leave": (payload: { roomId: string }) => void;
   "message:send": (payload: { roomId: string; content: string }) => void;
+  "avatar:update": (
+    payload: AvatarUpdatePayload,
+    ack?: AckCallback,
+  ) => void;
 }
 
 export interface ServerToClientEvents {
@@ -171,6 +185,7 @@ export interface ServerToClientEvents {
   "room:deleted": (payload: { roomId: string }) => void;
   "room:error": (payload: SalaErrorPayload) => void;
   "message:new": (payload: MensajeNuevoPayload) => void;
+  "avatar:updated": (payload: AvatarUpdatedPayload) => void;
   "presence:update": (payload: PresenceUpdatePayload) => void;
   "presence:count": (payload: PresenceCountPayload) => void;
   "screen:state": (payload: ScreenStatePayload) => void;

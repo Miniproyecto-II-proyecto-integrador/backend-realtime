@@ -45,6 +45,7 @@ export interface RealtimeDependencies {
   getProfile: (
     uid: string,
   ) => Promise<{ username: string; avatar: string } | null>;
+  getAvatar: (uid: string) => Promise<string | null>;
   verifyIdToken: (token: string) => Promise<{ uid: string; name?: string }>;
   getRoom: (
     roomId: string,
@@ -771,6 +772,87 @@ export function configurarSockets(
       const roomId = leerRoomId(payload);
       if (roomId) versionesEstado.delete(roomId);
       void salirSala(socket, payload, presence, io, vigilancia, pantallas);
+    });
+    socket.on("avatar:update", async (payload, ack) => {
+      const data = leerObjeto(payload);
+      if (
+        typeof data?.avatar !== "string" ||
+        data.avatar.length === 0 ||
+        data.avatar.length > 2048
+      ) {
+        responderAck(ack, {
+          ok: false,
+          code: "INVALID_AVATAR",
+          message: "El avatar no es válido.",
+        });
+        return;
+      }
+      if (data.uid !== undefined && data.uid !== socket.data.uid) {
+        responderAck(ack, {
+          ok: false,
+          code: "UID_MISMATCH",
+          message: "No puedes actualizar el avatar de otro usuario.",
+        });
+        return;
+      }
+
+      try {
+        await verificarSesionActual(socket, dependencies.verifyIdToken);
+      } catch (error) {
+        const code = error instanceof Error ? error.message : "AUTH_UNAVAILABLE";
+        responderAck(ack, {
+          ok: false,
+          code,
+          message:
+            code === "AUTH_UNAVAILABLE"
+              ? "No se pudo verificar tu sesión."
+              : "Tu sesión no es válida.",
+        });
+        return;
+      }
+      if (!socket.connected) return;
+
+      let avatarPersistido: string | null;
+      try {
+        avatarPersistido = await dependencies.getAvatar(socket.data.uid);
+      } catch (error) {
+        console.error("[Socket.IO] no se pudo consultar avatar persistido:", error);
+        responderAck(ack, {
+          ok: false,
+          code: "AVATAR_LOOKUP_FAILED",
+          message: "No se pudo consultar el avatar guardado.",
+        });
+        return;
+      }
+      if (!socket.connected) return;
+      if (avatarPersistido === null) {
+        responderAck(ack, {
+          ok: false,
+          code: "AVATAR_NOT_PERSISTED",
+          message: "No se encontró un avatar guardado para esta cuenta.",
+        });
+        return;
+      }
+      if (avatarPersistido !== data.avatar) {
+        responderAck(ack, {
+          ok: false,
+          code: "AVATAR_NOT_PERSISTED",
+          message: "El avatar todavía no coincide con el perfil guardado.",
+        });
+        return;
+      }
+
+      const salas = presence.actualizarAvatar(socket.data.uid, avatarPersistido);
+      for (const roomId of salas) {
+        const sala = vigilancia.obtener(roomId);
+        if (sala && !sala.cerrada) {
+          io.to(canalSala(roomId)).emit("avatar:updated", {
+            uid: socket.data.uid,
+            avatar: avatarPersistido,
+          });
+        }
+      }
+      responderAck(ack, { ok: true });
     });
     socket.on("media:state", async (payload, ack) => {
       const roomId = leerRoomId(payload);
